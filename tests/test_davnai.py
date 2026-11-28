@@ -2,6 +2,7 @@
 import base64
 import http.server
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -578,7 +579,7 @@ def test_cuts_fade_and_the_sound_is_limited():
 def test_scenes_move_the_video_and_fit_their_words():
     look = davnai.brand_look({})
     html, js = davnai.motion_item(0, {"type": "scene", "layout": "window", "background": "grid", "kicker": "The setup", "title": "Tax-sheltered compounding", "highlight": ["compounding"], "items": ["a", "b"]}, 1.0, 4.0, 540, 960, look, Path("."), Path("."))
-    assert 'class="sc-bg"' in html and html.count("sc-row") == 2 and 'video.base' in js and "scale:0.44" in js
+    assert 'class="sc-bg' in html and html.count("sc-row") == 2 and 'video.base' in js and "scale:0.44" in js
     assert davnai.fit_title("Tax-sheltered compounding", 465, 60, 59) < davnai.fit_title("Tax-sheltered compounding", 465, 200, 59)
     paper, _ = davnai.motion_item(1, {"type": "scene", "background": "light", "title": "$0 tax", "highlight": ["$0"]}, 0, 3, 540, 960, look, Path("."), Path("."))
     assert "background:" + look["accent"] in paper  # a highlighter behind the word on paper, not yellow text
@@ -614,3 +615,80 @@ def test_pace_and_picture_sounds():
     sounds = davnai.picture_sounds({"zoom": [{"lines": [1, 1]}, {"lines": [2, 2], "style": "smooth"}], "fx": [{"type": "behind", "text": "X", "lines": [1, 1]}, {"type": "glitch", "lines": [2, 2]}]}, words, 5, [])
     assert [n for _, n in sounds] == ["impact", "whoosh"]  # the zoom's swoosh would land on the hit: thinned
     assert "sidechaincompress" in davnai.DUCK and "dynaudnorm" in davnai.VOICE_CLEAN
+
+
+def test_back_to_back_scenes_hold_the_video_still():
+    look = davnai.brand_look({})
+    _html, js_in = davnai.motion_item(0, {"type": "scene", "layout": "window", "title": "#9 Ram", "_hold_in": True, "_hold_out": True}, 1.0, 1.6, 540, 960, look, Path("."), Path("."))
+    assert "tl.set(\"video.base\"" in js_in and "scale:1,x:0,y:0" not in js_in
+    _html, js = davnai.motion_item(1, {"type": "scene", "layout": "window", "title": "#10 Subaru"}, 1.0, 1.6, 540, 960, look, Path("."), Path("."))
+    assert "fromTo(\"video.base\"" in js and "scale:1,x:0,y:0" in js
+
+
+def test_every_theme_draws_scenes_its_own_way():
+    assert set(davnai.THEMES) - {"bold"} <= set(davnai.SCENE_KITS)
+    looks = {}
+    for theme in davnai.THEMES:
+        look = {**davnai.brand_look({}), "theme": theme}
+        kit = davnai.scene_kit(look)
+        assert set(kit["layouts"]) <= set(davnai.SCENE_LAYOUTS), theme
+        looks[theme] = (kit["enter"], kit["deco"], kit.get("frame"), tuple(kit["layouts"][:2]))
+    assert len(set(looks.values())) >= 10  # not one template in different colours
+
+
+def test_old_cut_out_layouts_become_boxed_and_the_person_is_never_cut_out():
+    """The speaker stays in their own room: cover/stage/sticker from older plans draw as card/split/tilt."""
+    look = {**davnai.brand_look({}), "theme": "editorial"}
+    for old in ("cover", "stage", "sticker"):
+        html, js = davnai.motion_item(0, {"type": "scene", "layout": old, "title": "x"}, 1.0, 2.0, 540, 960, look, Path("."), Path("/tmp"))
+        assert "co-person" not in html and ".webm" not in html
+    assert not hasattr(davnai, "cutout_scene") and not hasattr(davnai, "CUTOUT_LAYOUTS")
+    for kit in davnai.SCENE_KITS.values():
+        assert not set(kit.get("layouts", [])) & {"cover", "stage", "sticker"} and len(kit.get("layouts", ["a", "b"])) >= 2
+
+
+def test_round_frames_follow_the_face_and_frames_scale():
+    moves, (cx, cy, r) = davnai.face_circle((200, 300, 120, 120), 540, 960, "circle")
+    assert moves["transformOrigin"] == "0 0" and abs(moves["x"] + moves["scale"] * 260 - cx) <= 1 and abs(moves["y"] + moves["scale"] * 360 - cy) <= 1
+    assert davnai.css_to_gsap("border:4px solid red;box-shadow:0 0 10px red", 0.5) == {"border": "8.0px solid red", "boxShadow": "0 0 20.0px red"}
+
+
+def test_the_last_looks_are_remembered(tmp_path, monkeypatch):
+    monkeypatch.setattr(davnai, "STYLE_FILE", tmp_path / "style.json")
+    for theme in ("editorial", "neon"):
+        davnai.remember_look({"theme": theme, "motion": [{"type": "scene", "layout": "cover"}, {"type": "scene", "layout": "stage"}]})
+    recent = davnai.load_style()["recent"]
+    assert [r["theme"] for r in recent] == ["editorial", "neon"] and recent[0]["layouts"] == ["cover", "stage"]
+
+
+def test_hdr_phone_video_is_made_sdr(monkeypatch):
+    """Phone HDR (HLG) is tone-mapped to normal colour and every output is tagged bt709."""
+    monkeypatch.setattr(davnai, "_zscale", True)
+    out = davnai.shape("0:v", "o", 1080, 1920, 540, 960, 0.5, 30, "crop", True)
+    assert "tonemap" in out[0] and out[-1].endswith("[o]")
+    assert davnai.shape("0:v", "o", 1080, 1920, 540, 960, 0.5, 30) == davnai.shape("0:v", "o", 1080, 1920, 540, 960, 0.5, 30, "crop", False)
+    assert "tonemap" not in "".join(davnai.shape("0:v", "o", 1080, 1920, 540, 960, 0.5, 30))
+    assert "arib-std-b67" in davnai.HDR_TRANSFERS
+    assert "bt709" in davnai.SDR_TAGS
+
+
+def test_every_card_kind_draws_in_every_theme():
+    """Floating cards: each kind renders in each theme's skin, with no global class names that could clash."""
+    samples = {
+        "stat": {"value": 7000, "prefix": "$", "chip": "+8%"}, "rank": {"number": 3, "of": 10, "name": "Audi"},
+        "follow": {"name": "Tips"}, "checklist": {"items": ["a", "b"]}, "steps": {"items": ["a", "b"]},
+        "chat": {"messages": [{"from": "them", "text": "hi"}, {"from": "me", "text": "yo"}]}, "comment": {"text": "wow"},
+        "notification": {"title": "Paid"}, "bars": {"bars": [{"label": "A", "value": 2}, {"label": "B", "value": 1}]},
+        "compare": {"left": {"label": "A", "value": "1", "good": True}, "right": {"label": "B", "value": "2", "good": False}},
+        "price": {"item": "Car", "price": "$1"}, "search": {"text": "cars"}, "progress": {"label": "Goal", "value": 50},
+    }
+    assert set(samples) == set(davnai.CARD_KINDS)
+    for theme in davnai.CARD_SKINS:
+        look = {**davnai.brand_look({}), "theme": theme}
+        for kind, extra in samples.items():
+            html, js = davnai.motion_item(4, {"type": "card", "kind": kind, **extra}, 1.0, 3.0, 540, 960, look, Path("."), Path("/tmp"))
+            assert 'class="g cd"' in html and "autoAlpha:0" in js
+            assert not re.search(r'class="(row|mk|v|c|b|bar|chip|msg)"', html)
+            assert not re.search(r"from\([^)]*autoAlpha:0\.\d", js)  # from() with a partial autoAlpha doesn't seek right in HyperFrames
+    with pytest.raises(davnai.Problem):
+        davnai.motion_item(0, {"type": "card", "kind": "nope"}, 0, 2, 540, 960, davnai.brand_look({}), Path("."), Path("/tmp"))

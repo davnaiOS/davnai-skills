@@ -41,7 +41,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 UA = f"davnai-skill/{VERSION}"
 BRAND_DIR = Path(os.environ.get("DAVNAI_HOME", Path.home() / ".davnai")) / "brand"
 PAUSE = 0.6  # pauses longer than this are shortened by "tighten"
@@ -109,7 +109,28 @@ def probe(path: Path) -> dict:
         "fps": round(fps, 3),
         "audio": audio is not None,
         "video": video is not None,
+        "hdr": (video or {}).get("color_transfer") in HDR_TRANSFERS,
     }
+
+
+HDR_TRANSFERS = ("arib-std-b67", "smpte2084")  # phone HDR (HLG) and HDR10
+TO_SDR = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,"
+SDR_TAGS = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+_zscale = None
+
+
+def sdr_filter(hdr: bool) -> str:
+    """Phone HDR video made ordinary (SDR, the colours every app shows), else it comes out grey and washed out, and
+    see-through layers stop working. Empty when the video isn't HDR or this ffmpeg has no zscale."""
+    global _zscale
+    if not hdr:
+        return ""
+    if _zscale is None:
+        out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace").stdout
+        _zscale = " zscale " in out
+        if not _zscale:
+            say("(This video is HDR, but this ffmpeg can't convert it to normal colour, so colours may look washed out. A full ffmpeg build fixes that.)")
+    return TO_SDR if _zscale else ""
 
 
 def workdir(source: Path) -> Path:
@@ -1116,9 +1137,12 @@ def target_size(aspect: str, src_w: int, src_h: int, final: bool) -> tuple[int, 
     return even(w), even(h)
 
 
-def shape(label_in: str, label_out: str, src_w: int, src_h: int, w: int, h: int, focus_x: float, fps: float, fill: str = "crop") -> list[str]:
+def shape(label_in: str, label_out: str, src_w: int, src_h: int, w: int, h: int, focus_x: float, fps: float, fill: str = "crop", hdr: bool = False) -> list[str]:
     """Fit a picture to the output's shape: crop (keeping focus_x across), or the whole picture on a blurred copy."""
     tail = f"setsar=1,fps={fps:g},format=yuv420p"
+    sdr = sdr_filter(hdr)
+    if sdr:
+        return [f"[{label_in}]{sdr}format=yuv420p[{label_out}_sdr]"] + shape(f"{label_out}_sdr", label_out, src_w, src_h, w, h, focus_x, fps, fill)
     if fill == "blur" and src_w and src_h and abs(src_w / src_h - w / h) > 0.02:
         return [
             f"[{label_in}]split[{label_out}_bgs][{label_out}_fgs]",
@@ -1237,7 +1261,7 @@ def render_output(plan_dir: Path, cfg: dict, plan: dict, brand: dict, final: boo
             else:
                 cinfo = probe(clip)
                 idx = add_input("-stream_loop", "-1", "-ss", f"{float(sc.get('start', 0)):.3f}", "-t", f"{dur:.3f}", "-i", str(clip))
-                graph += shape(f"{idx}:v", f"c{k}", cinfo["width"], cinfo["height"], w, h, float(sc.get("focus_x", 0.5)), fps, sc.get("fill", fill))
+                graph += shape(f"{idx}:v", f"c{k}", cinfo["width"], cinfo["height"], w, h, float(sc.get("focus_x", 0.5)), fps, sc.get("fill", fill), cinfo.get("hdr", False))
                 graph.append(f"[c{k}]trim=duration={dur:.3f},setpts=PTS-STARTPTS[s{k}]")
         if kind and len(scenes) > 1:
             prev, offset = "s0", 0.0
@@ -1289,7 +1313,7 @@ def render_output(plan_dir: Path, cfg: dict, plan: dict, brand: dict, final: boo
             # never pile up frames in memory; and it's shaped to the output first, so zooms work on the small frame.
             si = add_input("-ss", f"{p['s']:.4f}", "-t", f"{p['e'] - p['s'] + 2 / fps:.4f}", "-i", str(source))
             graph.append(f"[{si}:v]setpts=PTS-STARTPTS[pv{k}]")
-            graph += shape(f"pv{k}", f"ps{k}", info["width"], info["height"], w, h, focus_x, fps, fill)
+            graph += shape(f"pv{k}", f"ps{k}", info["width"], info["height"], w, h, focus_x, fps, fill, info.get("hdr", False))
             z = zoom_filter(p.get("z", 1.0), p.get("zs", "punch"), w, h, 0.5, fps)
             graph.append(f"[ps{k}]{z}setpts=(PTS-STARTPTS)/{speed:g},fps={fps:g},tpad=stop_mode=clone:stop=3,trim=end_frame={p['frames']},setpts=PTS-STARTPTS,setsar=1[v{k}]")
             if info["audio"]:
@@ -1392,14 +1416,14 @@ def render_output(plan_dir: Path, cfg: dict, plan: dict, brand: dict, final: boo
         dur = b - a
         if clip.suffix.lower() in IMAGE_EXT:
             bi = add_input("-loop", "1", "-framerate", f"{fps:g}", "-t", f"{dur:.3f}", "-i", str(clip))
-            cw_, ch_ = 0, 0
+            cw_, ch_, chdr = 0, 0, False
         else:
             cinfo = probe(clip)
             bi = add_input("-stream_loop", "-1", "-ss", f"{float(item.get('start', 0)):.3f}", "-t", f"{dur:.3f}", "-i", str(clip))
-            cw_, ch_ = cinfo["width"], cinfo["height"]
+            cw_, ch_, chdr = cinfo["width"], cinfo["height"], cinfo.get("hdr", False)
         if mode == "full":
             if cw_:
-                graph += shape(f"{bi}:v", f"bs{k}", cw_, ch_, w, h, float(item.get("focus_x", 0.5)), fps)
+                graph += shape(f"{bi}:v", f"bs{k}", cw_, ch_, w, h, float(item.get("focus_x", 0.5)), fps, "crop", chdr)
             else:
                 graph.append(f"[{bi}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps={fps:g},format=yuv420p[bs{k}]")
             graph.append(f"[bs{k}]setpts=PTS-STARTPTS+{a:.3f}/TB[b{k}]")
@@ -1528,7 +1552,7 @@ def render_output(plan_dir: Path, cfg: dict, plan: dict, brand: dict, final: boo
     out = folder / (f"{name}{'_' + title if title else ''}_final.mp4" if final else f"{name}_v{version}_preview.mp4")
     if final and out.exists():
         out = out.with_name(out.stem + f"_v{version}.mp4")
-    quality = ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-c:a", "aac", "-b:a", "160k"] if final else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-c:a", "aac", "-b:a", "96k"]
+    quality = ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-c:a", "aac", "-b:a", "160k"] + SDR_TAGS if final else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-c:a", "aac", "-b:a", "96k"] + SDR_TAGS
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
     for arg in inputs:
         cmd += arg
@@ -1585,7 +1609,7 @@ def burn_captions(out: Path, ass: Path, offset: float, final: bool, folder: Path
     late.write_text(shift_ass(ass.read_text(encoding="utf-8"), offset), encoding="utf-8")
     base = out.with_name(out.stem + "_nocaps" + out.suffix)
     out.replace(base)
-    quality = ["-c:v", "libx264", "-preset", "medium", "-crf", "18"] if final else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "27"]
+    quality = ["-c:v", "libx264", "-preset", "medium", "-crf", "18"] + SDR_TAGS if final else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "27"] + SDR_TAGS
     try:
         run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", base.name, "-vf", f"ass={late.name}:fontsdir=fonts", "-map", "0:v", "-map", "0:a?", "-c:a", "copy", *quality, "-movflags", "+faststart", out.name], cwd=folder)
         base.unlink(missing_ok=True)
@@ -1599,7 +1623,7 @@ def burn_captions(out: Path, ass: Path, offset: float, final: bool, folder: Path
 
 MOTION_DIR = BRAND_DIR.parent / "motion"
 NO_TRACKING = {"HYPERFRAMES_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1"}  # the person's renders stay private
-MOTION_TYPES = ("title", "lower_third", "callout", "emoji", "counter", "list", "chart", "quote", "chapter", "end_screen", "feed", "flythrough", "glass", "carousel", "scene", "block", "custom")
+MOTION_TYPES = ("title", "lower_third", "callout", "emoji", "counter", "list", "chart", "quote", "chapter", "end_screen", "feed", "flythrough", "glass", "carousel", "scene", "card", "block", "custom")
 
 
 def hyperframes_cmd() -> list[str]:
@@ -1639,7 +1663,7 @@ def brand_look(brand: dict) -> dict:
 
 
 SPOT_TOPS = {"top": (0.12, 0.08), "upper": (0.24, 0.24), "middle": (0.42, 0.42), "lower": (0.56, 0.66), "bottom": (0.62, 0.78), "foot": (0.72, 0.8)}
-DEFAULT_SPOT = {"title": "top", "counter": "upper", "list": "upper", "chart": "upper", "glass": "upper", "carousel": "top"}
+DEFAULT_SPOT = {"title": "top", "counter": "upper", "list": "upper", "chart": "upper", "glass": "upper", "carousel": "top", "card": "upper"}
 
 
 def keep_off_face(item: dict, face, w: int, h: int, captions=None) -> dict:
@@ -1650,7 +1674,7 @@ def keep_off_face(item: dict, face, w: int, h: int, captions=None) -> dict:
         return item
     tall = h > w
     default = DEFAULT_SPOT.get(kind) or ("upper" if tall else "lower")
-    height = {"title": 0.16, "lower_third": 0.12, "carousel": 0.25 if tall else 0.3}.get(kind, 0.3) * h
+    height = {"title": 0.16, "lower_third": 0.12, "carousel": 0.25 if tall else 0.3, "card": card_height(item)}.get(kind, 0.3) * h
     zones = ([(face[1] - face[3] * 0.15, face[1] + face[3] * 1.15)] if face else []) + ([tuple(captions)] if captions else [])
     order = [default] + [p for p in ("top", "upper", "lower", "bottom", "middle", "foot") if p != default]
 
@@ -1806,6 +1830,8 @@ def motion_item(k: int, item: dict, t0: float, dur: float, w: int, h: int, look:
         return motion_flythrough(mid, attrs, item, t0, dur, w, h)
     if kind == "glass":
         return motion_glass(mid, attrs, item, t0, dur, w, h, pos)
+    if kind == "card":
+        return motion_card(mid, attrs, item, t0, dur, w, h, look, project)
     if kind == "scene":
         return motion_scene(mid, attrs, item, t0, dur, w, h, look, plan_dir, project)
     if kind == "carousel":
@@ -1847,18 +1873,392 @@ def motion_feed(mid: str, attrs: str, item: dict, t0: float, dur: float, w: int,
     return html, js
 
 
+CARD_KINDS = ("stat", "rank", "follow", "checklist", "steps", "chat", "comment", "notification", "bars", "compare", "price", "search", "progress")
+
+# How each theme dresses a floating card. Colours: {p} primary, {a} accent. Fonts: "brand" (the theme's title font),
+# or a kit font (KitAccent, KitCaps, KitMono). Sizes in units of 1% of the frame's short side.
+CARD_SKINS = {
+    "default": {"bg": "rgba(255,255,255,.97)", "ink": "#111418", "dim": "#6B7280", "line": "rgba(0,0,0,.08)", "radius": 3.2,
+                "border": "none", "shadow": "0 {u2} {u7} rgba(0,0,0,.28)", "font": "brand", "num": "brand", "chip": "{a}", "chip_ink": "#111418"},
+    "clean": {"bg": "rgba(255,255,255,.86)", "blur": True},
+    "minimal": {"bg": "rgba(255,255,255,.9)", "blur": True, "radius": 2.4, "shadow": "0 {u1} {u5} rgba(0,0,0,.18)"},
+    "bold": {"radius": 2.2, "border": "{u05} solid #111418", "shadow": "{u1} {u1} 0 #111418"},
+    "editorial": {"bg": "#F6F1E7", "ink": "#1A1A1A", "dim": "#6E655A", "line": "rgba(26,26,26,.14)", "radius": 0.5,
+                  "border": "1px solid rgba(26,26,26,.18)", "shadow": "0 {u2} {u6} rgba(40,25,10,.25)", "num": "KitAccent", "chip_ink": "#1A1A1A"},
+    "neon": {"bg": "rgba(9,11,26,.9)", "ink": "#FFFFFF", "dim": "#94A3B8", "line": "rgba(255,255,255,.1)", "radius": 2.4,
+             "border": "1.5px solid {a}", "shadow": "0 0 {u3} {a}, 0 0 {u8} rgba(0,0,0,.6)", "blur": True, "num": "KitMono", "chip_ink": "#0A0B1A"},
+    "playful": {"ink": "#1B1B3A", "dim": "#5B5B7A", "radius": 4.0, "border": "{u06} solid #1B1B3A", "shadow": "{u12} {u12} 0 #1B1B3A", "chip_ink": "#1B1B3A"},
+    "news": {"radius": 0.0, "border": "none", "shadow": "0 {u1} {u4} rgba(0,0,0,.35)", "top": "{a}"},
+    "tech": {"bg": "#0D1117", "ink": "#E6EDF3", "dim": "#8B949E", "line": "#30363D", "radius": 1.6, "border": "1px solid #30363D",
+             "shadow": "0 {u2} {u7} rgba(0,0,0,.5)", "font": "KitMono", "num": "KitMono", "dots": True, "chip_ink": "#0D1117"},
+    "retro": {"bg": "#FFF4D6", "ink": "#2B0F3A", "dim": "#7A4E5E", "line": "rgba(43,15,58,.15)", "radius": 1.6,
+              "border": "{u05} solid #2B0F3A", "shadow": "{u1} {u1} 0 #2B0F3A", "chip_ink": "#2B0F3A"},
+    "luxury": {"bg": "rgba(10,10,10,.92)", "ink": "#F5F0E6", "dim": "#A89F8E", "line": "rgba(230,198,122,.25)", "radius": 0.0,
+               "border": "1px solid {a}", "shadow": "0 {u3} {u9} rgba(0,0,0,.6)", "chip_ink": "#0A0A0A"},
+    "handwritten": {"bg": "#FFFBEA", "ink": "#222222", "dim": "#666666", "radius": 0.8, "tilt": -1.5, "tape": True,
+                    "shadow": "0 {u1} {u4} rgba(0,0,0,.25)"},
+    "podcast": {"bg": "rgba(17,17,20,.9)", "ink": "#FFFFFF", "dim": "#A1A1AA", "line": "rgba(255,255,255,.1)", "blur": True, "chip_ink": "#111114"},
+}
+
+
+def card_skin(look: dict, u: float) -> dict:
+    """The theme's card look with colours and sizes filled in (pure)."""
+    skin = {**CARD_SKINS["default"], **CARD_SKINS.get(look.get("theme") or "", {})}
+    sizes = {f"u{k}": f"{max(1, round(float(k[0] + '.' + k[1:] if k.startswith('0') else k) * u))}px" for k in ("05", "06", "1", "12", "2", "3", "4", "5", "6", "7", "8", "9")}
+    fill = {**sizes, "p": look["primary"], "a": look["accent"]}
+    out = {}
+    for key, val in skin.items():
+        out[key] = val.format(**fill) if isinstance(val, str) else val
+    return out
+
+
+def card_height(item: dict) -> float:
+    """Roughly how much of a tall frame's height a card takes, for keeping it off the face (pure)."""
+    kind = item.get("kind", "stat")
+    rows = len(item.get("items") or item.get("bars") or item.get("messages") or [])
+    return {"stat": 0.13, "rank": 0.1, "follow": 0.08, "progress": 0.08, "notification": 0.08, "comment": 0.09, "price": 0.15, "compare": 0.15,
+            "search": 0.15}.get(kind, 0.05 + 0.04 * max(1, rows))
+
+
+def card_font(name: str) -> str:
+    return {"brand": "inherit", "KitAccent": "KitAccent,Georgia,serif", "KitCaps": "KitCaps,Arial,sans-serif", "KitMono": "KitMono,monospace"}.get(name, "inherit")
+
+
+def fmt_number(v: float, decimals: int = 0) -> str:
+    return f"{v:,.{decimals}f}"
+
+
+def motion_card(mid: str, attrs: str, item: dict, t0: float, dur: float, w: int, h: int, look: dict, project: Path) -> tuple[str, str]:
+    """A floating card that shows what's being said: a number, a ranking, a checklist, steps, a chat, a comment, a
+    notification, bars, a comparison, a price tag, a search or a progress bar. It springs in, drifts gently while it's
+    on screen and leaves cleanly; it's drawn in the theme's own style and kept off the face and out of the apps' edges."""
+    kind = item.get("kind", "stat")
+    if kind not in CARD_KINDS:
+        raise Problem(f"Card kind '{kind}': use {', '.join(CARD_KINDS)}.")
+    u = min(w, h) / 100
+    tall = h > w
+    sk = card_skin(look, u)
+    kit = scene_kit(look)
+    fonts = scene_fonts(kit, project)
+    accent = look["accent"]
+    ink, dim, line = sk["ink"], sk["dim"], sk["line"]
+    light_card = ink.lower() in ("#111418", "#1a1a1a", "#1b1b3a", "#2b0f3a", "#222222")
+    acc_ink = readable_accent(accent, light_card)  # the accent as text: darker on a light card when it's pale
+    width = round(w * (0.8 if tall else 0.42)) if kind != "notification" else round(w * (0.88 if tall else 0.4))
+    width = round(width * float(item.get("size", 1)) * (0.62 if kind == "price" else 1))
+    side = item.get("align", "center")
+    left = {"left": round(w * 0.06), "right": w - width - round(w * 0.06)}.get(side, round((w - width) / 2))
+    pos = item.get("position") or ("top" if kind == "notification" else "upper")
+    top = spot(pos, w, h)
+    chip_ink = sk["chip_ink"]
+    card_css = (f"width:{width}px;box-sizing:border-box;background:{sk['bg']};color:{ink};border-radius:{round(sk['radius'] * u)}px;"
+                f"border:{sk['border']};box-shadow:{sk['shadow']};padding:{round(3.4 * u)}px {round(3.8 * u)}px;font-family:{card_font(sk['font'])};"
+                + (f"backdrop-filter:blur({round(3 * u)}px);" if sk.get("blur") else "")
+                + (f"border-top:{round(1.2 * u)}px solid {sk['top']};" if sk.get("top") else "")
+                + (f"transform:rotate({sk['tilt']}deg);" if sk.get("tilt") else ""))
+    numf = card_font(sk["num"])
+    fs = {"big": round(13 * u), "mid": round(6.2 * u), "body": round(4.6 * u), "small": round(3.6 * u)}
+    title = esc(item.get("title", ""))
+    head = f'<div class="cd-title" style="font-size:{fs["small"]}px;color:{dim};letter-spacing:.08em;text-transform:uppercase;font-weight:700;margin-bottom:{round(1.6 * u)}px">{title}</div>' if title else ""
+    if sk.get("dots"):  # a window bar, for the developer look
+        head = (f'<div style="display:flex;gap:{round(1.2 * u)}px;margin:-{round(1 * u)}px 0 {round(2.2 * u)}px">' + "".join(f'<span style="width:{round(1.8 * u)}px;height:{round(1.8 * u)}px;border-radius:50%;background:{c}"></span>' for c in ("#FF5F57", "#FEBC2E", "#28C840")) + "</div>") + head
+    tape = f'<div style="position:absolute;top:-{round(2.2 * u)}px;left:50%;width:{round(18 * u)}px;height:{round(4.4 * u)}px;margin-left:-{round(9 * u)}px;background:rgba(255,230,140,.75);transform:rotate(-3deg)"></div>' if sk.get("tape") else ""
+    js = []
+    body = ""
+    k_in = t0 + 0.35  # when the inside starts moving, after the card has landed
+    room = max(0.6, dur - 0.9)
+    if kind in ("stat", "rank", "progress"):
+        decimals = int(item.get("decimals", 0))
+        to_v = float(item.get("value", item.get("number", 0)) or 0)
+        from_v = float(item.get("from", 0))
+        if kind == "rank":
+            body = (f'<div style="display:flex;align-items:center;gap:{round(3.4 * u)}px">'
+                    f'<div class="cd-num" style="font-family:{numf};font-size:{round(15 * u)}px;line-height:.9;font-weight:900;color:{acc_ink}">#{esc(item.get("number", ""))}</div>'
+                    f'<div style="min-width:0"><div style="font-size:{fs["mid"]}px;line-height:1.05;font-weight:900">{esc(item.get("name", item.get("text", "")))}</div>'
+                    + (f'<div style="font-size:{fs["body"]}px;color:{dim};margin-top:{round(0.8 * u)}px;font-weight:600">{esc(item.get("sub", ""))}</div>' if item.get("sub") else "")
+                    + "</div></div>")
+            of = int(item.get("of", 0) or 0)
+            if of:  # where we are in the countdown: the bar fills as the list goes on
+                n = int(item.get("number", 1))
+                was, now = max(0.0, (of - n) / of), (of - n + 1) / of
+                body += (f'<div style="margin-top:{round(2.2 * u)}px;height:{round(1.4 * u)}px;border-radius:{round(0.7 * u)}px;background:{line};overflow:hidden">'
+                         f'<div class="cd-bar" style="height:100%;width:100%;transform-origin:left;transform:scaleX({was:.3f});background:{accent}"></div></div>')
+                js.append(f'tl.to("#{mid} .cd-bar",{{scaleX:{now:.3f},duration:0.6,ease:"power2.out"}},{k_in:.3f});')
+            js.append(f'tl.fromTo("#{mid} .cd-num",{{scale:0.5}},{{scale:1,duration:0.45,ease:"back.out(2.6)"}},{t0 + 0.08:.3f});')
+        else:
+            label = esc(item.get("label", ""))
+            num = f'{esc(item.get("prefix", ""))}<span class="cd-v">{fmt_number(from_v, decimals)}</span>{esc(item.get("suffix", ""))}'
+            body = f'<div style="font-family:{numf};font-size:{fs["big"] if kind == "stat" else fs["mid"]}px;line-height:1;font-weight:900;color:{acc_ink if kind == "stat" else ink}">{num}</div>'
+            if kind == "progress":
+                body = (f'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:{round(2 * u)}px"><div style="font-size:{fs["body"]}px;font-weight:700">{label}</div>{body}</div>'
+                        f'<div style="margin-top:{round(2.4 * u)}px;height:{round(2.6 * u)}px;border-radius:{round(1.3 * u)}px;background:{line};overflow:hidden"><div class="cd-bar" style="height:100%;width:100%;transform-origin:left;transform:scaleX(0);background:{accent}"></div></div>')
+                js.append(f'tl.to("#{mid} .cd-bar",{{scaleX:{max(0.0, min(1.0, to_v / float(item.get("of", 100)))):.3f},duration:{min(1.6, room):.2f},ease:"power2.out"}},{k_in:.3f});')
+            else:
+                body += f'<div style="font-size:{fs["body"]}px;color:{dim};margin-top:{round(1.2 * u)}px;font-weight:600">{label}</div>' if label else ""
+                if item.get("chip"):
+                    body += f'<div class="cd-chip" style="display:inline-block;margin-top:{round(2 * u)}px;padding:{round(0.8 * u)}px {round(2 * u)}px;border-radius:{round(3 * u)}px;background:{sk["chip"]};color:{chip_ink};font-size:{fs["small"]}px;font-weight:800">{esc(item["chip"])}</div>'
+                    js.append(f'tl.from("#{mid} .cd-chip",{{scale:0,autoAlpha:0,duration:0.35,ease:"back.out(3)"}},{k_in + min(1.4, room * 0.7):.3f});')
+            js.append(f'(function(){{const o={{v:{from_v}}};const el=document.querySelector("#{mid} .cd-v");'
+                      f'tl.to(o,{{v:{to_v},duration:{min(1.6, room):.2f},ease:"power2.out",onUpdate:()=>{{el.textContent=o.v.toLocaleString("en-US",{{minimumFractionDigits:{decimals},maximumFractionDigits:{decimals}}});}}}},{k_in:.3f});}})();')
+    elif kind in ("checklist", "steps"):
+        rows = [str(x) for x in item.get("items") or []][:6]
+        if not rows:
+            raise Problem("A checklist or steps card needs \"items\".")
+        gap = round(1.8 * u)
+        marks = []
+        for i, row in enumerate(rows):
+            if kind == "checklist":
+                mark = f'<span class="cd-mk" style="flex:none;width:{round(5 * u)}px;height:{round(5 * u)}px;border-radius:50%;background:{accent};color:{chip_ink};display:flex;align-items:center;justify-content:center;font-size:{round(3.2 * u)}px;font-weight:900">✓</span>'
+                ring = f'<span style="flex:none;position:absolute;width:{round(5 * u)}px;height:{round(5 * u)}px;border-radius:50%;box-sizing:border-box;border:{max(2, round(0.5 * u))}px solid {line}"></span>'
+                lead = f'<span style="position:relative;flex:none;width:{round(5 * u)}px;height:{round(5 * u)}px">{ring}{mark}</span>'
+            else:
+                lead = f'<span class="cd-mk" style="flex:none;width:{round(5.4 * u)}px;height:{round(5.4 * u)}px;border-radius:50%;background:{accent};color:{chip_ink};display:flex;align-items:center;justify-content:center;font-size:{round(3 * u)}px;font-weight:900;font-family:{numf}">{i + 1}</span>'
+            marks.append(f'<div class="cd-row" style="display:flex;align-items:center;gap:{round(2.4 * u)}px;font-size:{fs["body"]}px;font-weight:700;line-height:1.2">{lead}<span class="cd-tx">{esc(row)}</span></div>')
+        body = f'<div style="display:flex;flex-direction:column;gap:{gap}px">{"".join(marks)}</div>'
+        step = min(0.55, room / max(1, len(rows)))
+        times = item.get("_times") or [k_in + i * step for i in range(len(rows))]
+        for i, at in enumerate(times[:len(rows)]):
+            sel = f"#{mid} .cd-row:nth-child({i + 1})"
+            if kind == "checklist":
+                js.append(f'tl.fromTo("{sel} .cd-tx",{{opacity:0.3}},{{opacity:1,duration:0.25}},{max(t0, at - 0.1):.3f}).fromTo("{sel} .cd-mk",{{scale:0}},{{scale:1,duration:0.35,ease:"back.out(3)"}},{at:.3f});')
+            else:
+                js.append(f'tl.from("{sel}",{{x:-{round(4 * u)},autoAlpha:0,duration:0.35,ease:"power3.out"}},{at:.3f}).from("{sel} .cd-mk",{{scale:0,duration:0.35,ease:"back.out(2.6)"}},{at + 0.05:.3f});')
+    elif kind in ("chat", "comment"):
+        if kind == "comment":
+            name = esc(item.get("name", "@viewer"))
+            initial = esc((str(item.get("name", "V")).lstrip("@") or "V")[0].upper())
+            body = (f'<div style="display:flex;gap:{round(2.4 * u)}px;align-items:flex-start">'
+                    f'<div style="flex:none;width:{round(8 * u)}px;height:{round(8 * u)}px;border-radius:50%;background:{accent};color:{chip_ink};display:flex;align-items:center;justify-content:center;font-weight:900;font-size:{round(4 * u)}px">{initial}</div>'
+                    f'<div style="min-width:0;flex:1"><div style="font-size:{fs["small"]}px;color:{dim};font-weight:700">{name}</div>'
+                    f'<div style="font-size:{fs["body"]}px;font-weight:600;line-height:1.25;margin-top:{round(0.6 * u)}px">{esc(item.get("text", ""))}</div></div>'
+                    f'<div class="cd-ht" style="flex:none;font-size:{round(4.6 * u)}px;color:{dim};text-align:center;line-height:1">♥<div style="font-size:{round(2.8 * u)}px;margin-top:{round(0.4 * u)}px">{esc(item.get("likes", ""))}</div></div></div>')
+            js.append(f'tl.to("#{mid} .cd-ht",{{color:"#FF3B5C",scale:1.25,duration:0.18,yoyo:true,repeat:1}},{k_in + min(1.0, room * 0.6):.3f});')
+        else:
+            msgs = item.get("messages") or []
+            if not msgs:
+                raise Problem("A chat card needs \"messages\": [{\"from\": \"them\", \"text\": \"...\"}, {\"from\": \"me\", ...}].")
+            rows = []
+            for m in msgs[:5]:
+                me = m.get("from") == "me"
+                bg = accent if me else line
+                rows.append(f'<div class="cd-msg" style="align-self:{"flex-end" if me else "flex-start"};max-width:78%;padding:{round(1.6 * u)}px {round(2.6 * u)}px;border-radius:{round(3.2 * u)}px;'
+                            f'background:{bg};color:{chip_ink if me else ink};font-size:{fs["body"]}px;font-weight:600;line-height:1.25">{esc(m.get("text", ""))}</div>')
+            who = f'<div style="font-size:{fs["small"]}px;color:{dim};font-weight:800;text-align:center;margin-bottom:{round(1.6 * u)}px">{esc(item.get("name", ""))}</div>' if item.get("name") else ""
+            body = who + f'<div style="display:flex;flex-direction:column;gap:{round(1.4 * u)}px">{"".join(rows)}</div>'
+            step = min(0.9, room / max(1, len(rows)))
+            times = item.get("_times") or [k_in + i * step for i in range(len(rows))]
+            for i, at in enumerate(times[:len(rows)]):
+                js.append(f'tl.from("#{mid} .cd-msg:nth-child({i + 1})",{{y:{round(3 * u)},scale:0.8,autoAlpha:0,duration:0.3,ease:"back.out(2)"}},{at:.3f});')
+    elif kind == "follow":
+        name = str(item.get("name", "")) or "Follow"
+        initial = esc(name.lstrip("@")[:1].upper() or "F")
+        body = (f'<div style="display:flex;gap:{round(2.8 * u)}px;align-items:center">'
+                f'<div style="flex:none;width:{round(12 * u)}px;height:{round(12 * u)}px;border-radius:50%;background:{accent};color:{chip_ink};display:flex;align-items:center;justify-content:center;font-weight:900;font-size:{round(5.6 * u)}px">{initial}</div>'
+                f'<div style="min-width:0;flex:1"><div style="font-size:{fs["body"] + round(0.6 * u)}px;font-weight:900;line-height:1.1">{esc(name)}</div>'
+                + (f'<div style="font-size:{fs["small"]}px;color:{dim};font-weight:600;margin-top:{round(0.5 * u)}px;line-height:1.25">{esc(item.get("text", ""))}</div>' if item.get("text") else "")
+                + "</div>"
+                f'<div class="cd-btn" style="flex:none;display:grid;white-space:nowrap;text-align:center;padding:{round(1.8 * u)}px {round(3.4 * u)}px;border-radius:{round(5 * u)}px;background:{accent};color:{chip_ink};font-weight:900;font-size:{fs["small"] + 2}px">'
+                f'<span class="cd-b1" style="grid-area:1/1">{esc(item.get("button", "Follow"))}</span><span class="cd-b2" style="grid-area:1/1;opacity:0">{esc(item.get("done", "Following ✓"))}</span></div></div>')
+        tap = k_in + min(1.1, room * 0.55)
+        js.append(f'tl.to("#{mid} .cd-btn",{{scale:0.86,duration:0.12,yoyo:true,repeat:1}},{tap:.3f})'
+                  f'.to("#{mid} .cd-b1",{{opacity:0,duration:0.1}},{tap + 0.12:.3f})'
+                  f'.to("#{mid} .cd-b2",{{opacity:1,duration:0.1}},{tap + 0.12:.3f})'
+                  f'.to("#{mid} .cd-btn",{{backgroundColor:"{line}",color:"{ink}",duration:0.2}},{tap + 0.12:.3f});')
+    elif kind == "notification":
+        app = str(item.get("app", "Messages"))
+        body = (f'<div style="display:flex;gap:{round(2.6 * u)}px;align-items:center">'
+                f'<div style="flex:none;width:{round(9 * u)}px;height:{round(9 * u)}px;border-radius:{round(2.2 * u)}px;background:{accent};color:{chip_ink};display:flex;align-items:center;justify-content:center;font-weight:900;font-size:{round(4.4 * u)}px">{esc(item.get("icon", app[:1].upper()))}</div>'
+                f'<div style="min-width:0;flex:1"><div style="display:flex;justify-content:space-between;font-size:{fs["small"]}px;color:{dim};font-weight:700"><span>{esc(app.upper())}</span><span>{esc(item.get("time", "now"))}</span></div>'
+                f'<div style="font-size:{fs["body"]}px;font-weight:800;margin-top:{round(0.4 * u)}px;line-height:1.2">{title}</div>'
+                + (f'<div style="font-size:{fs["small"] + 2}px;color:{dim};font-weight:600;line-height:1.25;margin-top:{round(0.3 * u)}px">{esc(item.get("text", ""))}</div>' if item.get("text") else "")
+                + "</div></div>")
+        head = ""
+    elif kind == "bars":
+        bars = item.get("bars") or []
+        if not bars:
+            raise Problem("A bars card needs \"bars\": [{\"label\": \"...\", \"value\": 123}, ...].")
+        bars = bars[:6]
+        top_v = max(float(b.get("value", 0)) for b in bars) or 1
+        rows = []
+        for i, b in enumerate(bars):
+            v = float(b.get("value", 0))
+            colour = accent if b.get("highlight") or (not any(x.get("highlight") for x in bars) and v == top_v) else dim
+            rows.append(f'<div style="display:grid;grid-template-columns:{round(min(30, 3.2 + 2.6 * max(len(str(b.get("label", ""))) for b in bars)) * u)}px 1fr auto;align-items:center;gap:{round(2 * u)}px;font-size:{fs["small"] + 2}px;font-weight:700">'
+                        f'<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{esc(b.get("label", ""))}</span>'
+                        f'<span style="height:{round(4 * u)}px;border-radius:{round(1 * u)}px;background:{line};overflow:hidden"><span class="cd-b" style="display:block;height:100%;width:{v / top_v * 100:.1f}%;background:{colour};border-radius:{round(1 * u)}px;transform-origin:left"></span></span>'
+                        f'<span style="font-family:{numf};min-width:{round(12 * u)}px;text-align:right">{esc(item.get("prefix", ""))}{esc(b.get("text", fmt_number(v)))}{esc(item.get("suffix", ""))}</span></div>')
+        body = f'<div style="display:flex;flex-direction:column;gap:{round(1.8 * u)}px">{"".join(rows)}</div>'
+        js.append(f'tl.from("#{mid} .cd-b",{{scaleX:0,duration:{min(1.2, room * 0.6):.2f},stagger:{min(0.18, room * 0.4 / len(bars)):.2f},ease:"power3.out"}},{k_in:.3f});')
+    elif kind == "compare":
+        sides = []
+        for key in ("left", "right"):
+            s = item.get(key) or {}
+            good = s.get("good")
+            mark = "" if good is None else (f'<div class="cd-mk" style="width:{round(6 * u)}px;height:{round(6 * u)}px;margin:0 auto {round(1.2 * u)}px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:{round(3.6 * u)}px;'
+                                            f'background:{"#22C55E" if good else "#EF4444"};color:#FFFFFF">{"✓" if good else "✕"}</div>')
+            sides.append(f'<div class="cd-sd" style="flex:1;text-align:center;min-width:0">{mark}<div style="font-size:{fs["small"]}px;color:{dim};font-weight:800;text-transform:uppercase;letter-spacing:.06em">{esc(s.get("label", ""))}</div>'
+                         f'<div style="font-family:{numf};font-size:{round(5.4 * u)}px;font-weight:900;line-height:1.05;margin-top:{round(0.8 * u)}px;color:{acc_ink if good else ink};white-space:nowrap">{esc(s.get("value", ""))}</div>'
+                         + (f'<div style="font-size:{fs["small"]}px;color:{dim};margin-top:{round(0.6 * u)}px;font-weight:600">{esc(s.get("note", ""))}</div>' if s.get("note") else "") + "</div>")
+        vs = f'<div class="cd-vs" style="flex:none;align-self:center;width:{round(8 * u)}px;height:{round(8 * u)}px;border-radius:50%;background:{accent};color:{chip_ink};display:flex;align-items:center;justify-content:center;font-weight:900;font-size:{round(3.2 * u)}px">VS</div>'
+        body = f'<div style="display:flex;gap:{round(2 * u)}px;align-items:flex-start">{sides[0]}{vs}{sides[1]}</div>'
+        js.append(f'tl.from("#{mid} .cd-sd:first-child",{{x:-{round(5 * u)},autoAlpha:0,duration:0.4,ease:"power3.out"}},{k_in:.3f})'
+                  f'.from("#{mid} .cd-vs",{{scale:0,rotation:-90,duration:0.4,ease:"back.out(3)"}},{k_in + 0.2:.3f})'
+                  f'.from("#{mid} .cd-sd:last-child",{{x:{round(5 * u)},autoAlpha:0,duration:0.4,ease:"power3.out"}},{k_in + 0.35:.3f})'
+                  f'.from("#{mid} .cd-mk",{{scale:0,duration:0.3,stagger:0.25,ease:"back.out(3)"}},{k_in + 0.7:.3f});')
+    elif kind == "price":
+        body = (f'<div style="text-align:center"><div style="width:{round(3 * u)}px;height:{round(3 * u)}px;border-radius:50%;margin:0 auto {round(1.6 * u)}px;box-shadow:inset 0 0 0 {max(2, round(0.5 * u))}px {dim}"></div>'
+                f'<div style="font-size:{fs["small"]}px;color:{dim};font-weight:800;text-transform:uppercase;letter-spacing:.08em">{esc(item.get("item", item.get("label", "")))}</div>'
+                f'<div style="font-family:{numf};font-size:{round(10 * u)}px;font-weight:900;line-height:1;margin-top:{round(1 * u)}px;color:{acc_ink}">{esc(item.get("price", ""))}</div>'
+                + (f'<div style="font-size:{fs["small"]}px;color:{dim};margin-top:{round(0.8 * u)}px;font-weight:600">{esc(item.get("note", ""))}</div>' if item.get("note") else "") + "</div>")
+        js.append(f'tl.fromTo("#{mid} .cd-card",{{rotation:-9}},{{rotation:0,duration:1.4,ease:"elastic.out(1,0.35)",transformOrigin:"50% 0%"}},{t0 + 0.1:.3f});')
+    elif kind == "search":
+        text = str(item.get("text", ""))
+        body = (f'<div style="display:flex;align-items:center;gap:{round(2.2 * u)}px;padding:{round(1.8 * u)}px {round(2.6 * u)}px;border-radius:{round(5 * u)}px;background:{line}">'
+                f'<span style="font-size:{round(4.4 * u)}px;color:{dim}">⌕</span><span style="font-size:{min(fs["body"], round((width - 16 * u) / max(8, len(text)) / 0.55))}px;font-weight:600;white-space:nowrap;overflow:hidden">'
+                + "".join(f'<span class="cd-c">{esc(ch)}</span>' for ch in text) + f'<span class="cd-caret" style="display:inline-block;width:2px;height:1em;vertical-align:-.12em;background:{accent};margin-left:2px"></span></span></div>'
+                + "".join(f'<div class="cd-res" style="margin-top:{round(2 * u)}px;display:flex;gap:{round(2 * u)}px;align-items:center"><span style="flex:none;width:{round(7 * u)}px;height:{round(7 * u)}px;border-radius:{round(1.4 * u)}px;background:{line}"></span>'
+                          f'<span style="flex:1"><span style="display:block;height:{round(2 * u)}px;width:{70 - i * 12}%;border-radius:{round(1 * u)}px;background:{dim};opacity:.45"></span><span style="display:block;margin-top:{round(1 * u)}px;height:{round(1.6 * u)}px;width:{88 - i * 9}%;border-radius:{round(1 * u)}px;background:{line}"></span></span></div>' for i in range(int(item.get("results", 2)))))
+        per = min(0.07, room * 0.6 / max(1, len(text)))
+        js.append(f'tl.from("#{mid} .cd-c",{{autoAlpha:0,duration:0.01,stagger:{per:.3f}}},{k_in:.3f})'
+                  f'.to("#{mid} .cd-caret",{{autoAlpha:0,duration:0.01,repeat:{max(1, int(dur / 0.5))},yoyo:true,repeatDelay:0.25}},{t0:.3f})'
+                  f'.from("#{mid} .cd-res",{{y:{round(2 * u)},autoAlpha:0,duration:0.3,stagger:0.12}},{k_in + per * len(text) + 0.15:.3f});')
+    html = (f'{fonts}<div {attrs} class="g cd" style="{top}left:{left}px">'
+            f'<div class="cd-card" style="position:relative;{card_css}">{tape}{head}{body}</div></div>')
+    # In: a spring up into place. While on: a slow drift, so the card never sits dead still. Out: a quick lift away.
+    out_at = max(t0 + 0.6, t0 + dur - 0.32)
+    enter = {
+        "notification": f'tl.from("#{mid} .cd-card",{{y:-{round(h * 0.22)},duration:0.55,ease:"back.out(1.4)"}},{t0:.3f});',
+    }.get(kind, f'tl.from("#{mid} .cd-card",{{y:{round(7 * u)},scale:0.86,autoAlpha:0,duration:0.5,ease:"back.out(1.7)"}},{t0:.3f});')
+    drift = max(0.0, out_at - t0 - 0.55)
+    float_js = (f'tl.to("#{mid}",{{y:-{round(1.4 * u)},rotation:{0.6 if int(mid[1:] or 0) % 2 else -0.6},duration:{drift:.2f},ease:"sine.inOut"}},{t0 + 0.5:.3f});' if drift > 0.3 else "")
+    leave = (f'tl.to("#{mid} .cd-card",{{y:-{round(h * 0.22)},autoAlpha:0,duration:0.3,ease:"power2.in"}},{out_at:.3f});' if kind == "notification"
+             else f'tl.to("#{mid} .cd-card",{{y:-{round(3 * u)},scale:0.94,autoAlpha:0,duration:0.28,ease:"power2.in"}},{out_at:.3f});')
+    return html, enter + "".join(js) + float_js + leave
+
+
 SCENE_LAYOUTS = {  # how the speaker's video sits in a scene: scale, vertical shift (share of height), corner radius (share of width)
     "card": (0.7, 0.12, 0.05),
     "window": (0.44, 0.25, 0.06),
     "split": (0.58, 0.21, 0.04),
+    "tilt": (0.62, 0.15, 0.04),
+    "circle": (0.0, 0.0, 0.0),  # the face in a round frame, worked out from where the face is
+    "bubble": (0.0, 0.0, 0.0),  # a small round face in the lower corner, the design takes the frame
     "full": (1.0, 0.0, 0.0),
 }
+# Older plans named cut-out layouts; the person is never cut out onto a new background now (edges never look clean
+# enough), so those names mean the nearest boxed layout: the whole video, in its own room, in a window on the design.
+OLD_LAYOUTS = {"cover": "card", "stage": "split", "sticker": "tilt"}
+
+# Each theme draws scenes its own way: backgrounds, the frame around the video, type, how words arrive, decoration.
+# Colours: {p} primary, {s} secondary, {a} accent (from the Brand Kit, else the theme's own).
+SCENE_KITS = {
+    "default": {
+        "bgs": {"grid": "background:{p};background-image:linear-gradient(rgba(255,255,255,.09) 2px,transparent 2px),linear-gradient(90deg,rgba(255,255,255,.09) 2px,transparent 2px);background-size:72px 72px",
+                "gradient": "background:radial-gradient(circle at 30% 20%,{a}55,transparent 45%),radial-gradient(circle at 70% 80%,{p},#07070A 75%)",
+                "dark": "background:radial-gradient(circle at 50% 30%,#23232B,#09090C)",
+                "light": "background:#F3EFE6;background-image:radial-gradient(rgba(0,0,0,.07) 1.5px,transparent 1.5px);background-size:28px 28px",
+                "dots": "background:{p};background-image:radial-gradient(rgba(255,255,255,.16) 2px,transparent 2px);background-size:34px 34px"},
+        "light": ["light"], "frame": "", "tilt": 0, "upper": True, "kicker": "plain", "enter": "rise", "ease": "back.out(2)", "deco": "", "move": 0.45,
+        "outline": "drop-shadow(0 {u2} {u5} rgba(0,0,0,.45))",
+        "layouts": ["card", "window", "split"],
+    },
+    "editorial": {  # a magazine: paper, serif headlines, photos in white borders, calm moves
+        "bgs": {"light": "background:#F4EEE3;background-image:radial-gradient(rgba(60,40,20,.06) 1px,transparent 1.2px);background-size:6px 6px",
+                "dark": "background:#1C1917",
+                "grid": "background:#F4EEE3;background-image:linear-gradient(rgba(28,25,23,.08) 1px,transparent 1px);background-size:100% 46px",
+                "gradient": "background:radial-gradient(circle at 50% 40%,#F9F3E8,#E7DCC8 80%)",
+                "dots": "background:{s}"},
+        "light": ["light", "grid", "gradient", "dots"], "frame": "border:solid #FBF8F1;border-width:{u2} {u2} {u7};box-shadow:0 {u2} {u5} rgba(40,25,10,.35)",
+        "tilt": 2.5, "upper": False, "kicker": "rule", "enter": "fade", "ease": "power2.out", "deco": "folio", "move": 0.6,
+        "square": True, "accent_style": "italic", "char_w": 0.6,
+        "outline": "drop-shadow(0 {u2} {u5} rgba(40,25,10,.35))", "layouts": ["tilt", "circle", "card"],
+        "fonts": {"Accent": "DMSerifDisplay-Italic.ttf", "Caps": "Inter.ttf", "Mono": "SpaceMono-Bold.ttf"},
+    },
+    "neon": {  # a dark club: glowing outlines, light streaks, flicker
+        "bgs": {"dark": "background:radial-gradient(circle at 20% 15%,{a}33,transparent 40%),radial-gradient(circle at 85% 80%,#FF2BD655,transparent 45%),#06061A",
+                "grid": "background:#07071C;background-image:linear-gradient({a}55 2px,transparent 2px),linear-gradient(90deg,{a}55 2px,transparent 2px);background-size:80px 80px;background-position:center",
+                "gradient": "background:linear-gradient(160deg,#1B0B3A,#06061A 55%,#002A3A)",
+                "light": "background:radial-gradient(circle at 50% 35%,#2A1060,#06061A 70%)",
+                "dots": "background:#06061A;background-image:radial-gradient(#FFFFFF55 1.5px,transparent 1.6px),radial-gradient({a}66 1px,transparent 1.2px);background-size:60px 60px,23px 23px"},
+        "light": [], "frame": "border:{u06} solid {a};box-shadow:0 0 {u3} {a},0 0 {u9} {a}88",
+        "tilt": 0, "upper": True, "kicker": "glow", "enter": "flicker", "ease": "expo.out", "deco": "streaks", "move": 0.4,
+        "fonts": {"Mono": "SpaceMono-Bold.ttf"}, "char_w": 0.82,
+        "outline": "drop-shadow(0 0 {u06} {a}) drop-shadow(0 0 {u3} {a}) drop-shadow(0 0 {u7} {a})", "layouts": ["bubble", "window", "tilt"],
+    },
+    "clean": {  # a friendly product look: soft colour fields, rounded cards, gentle pops
+        "bgs": {"gradient": "background:linear-gradient(160deg,{p},{s})", "light": "background:#F5F7FB", "dark": "background:{s}",
+                "grid": "background:#F5F7FB;background-image:linear-gradient(rgba(15,23,42,.05) 2px,transparent 2px),linear-gradient(90deg,rgba(15,23,42,.05) 2px,transparent 2px);background-size:64px 64px",
+                "dots": "background:{p};background-image:radial-gradient(rgba(255,255,255,.2) 2px,transparent 2px);background-size:30px 30px"},
+        "light": ["light", "grid"], "frame": "box-shadow:0 {u2} {u7} rgba(15,23,42,.28)", "tilt": 0, "upper": False, "kicker": "pill", "enter": "rise",
+        "ease": "back.out(1.6)", "deco": "", "move": 0.45, "char_w": 0.66, "outline": "drop-shadow(0 {u2} {u5} rgba(15,23,42,.35))", "layouts": ["card", "window", "split"],
+    },
+    "minimal": {  # quiet: near-black or warm grey, lots of space, one line of type, soft blur in
+        "bgs": {"dark": "background:radial-gradient(circle at 50% 40%,#1A1A1D,#0A0A0B 75%)", "light": "background:#ECEAE6", "gradient": "background:radial-gradient(circle at 50% 30%,#232327,#0A0A0B)",
+                "grid": "background:#0C0C0E", "dots": "background:#ECEAE6"},
+        "light": ["light", "dots"], "frame": "box-shadow:0 {u2} {u9} rgba(0,0,0,.5)", "tilt": 0, "upper": False, "kicker": "plain", "enter": "blur",
+        "ease": "power2.out", "deco": "", "move": 0.55, "char_w": 0.62, "outline": "drop-shadow(0 {u3} {u9} rgba(0,0,0,.6))", "layouts": ["circle", "card", "window"],
+    },
+    "playful": {  # stickers: candy colours, chunky outlines, offset shadows, things bounce
+        "bgs": {"gradient": "background:{p}", "light": "background:#FFF4E6", "dark": "background:{s}",
+                "grid": "background:#FFF4E6;background-image:linear-gradient({p}22 3px,transparent 3px),linear-gradient(90deg,{p}22 3px,transparent 3px);background-size:70px 70px",
+                "dots": "background:{a};background-image:radial-gradient(#FFFFFF66 5px,transparent 5px);background-size:44px 44px"},
+        "light": ["light", "grid", "dots"], "frame": "border:{u06} solid #1B1B3A;box-shadow:{u2} {u2} 0 #1B1B3A", "tilt": 3, "upper": True, "kicker": "pill",
+        "enter": "pop", "ease": "back.out(3)", "deco": "blobs", "move": 0.45, "char_w": 0.85, "outline": "drop-shadow(0 0 0 #fff) drop-shadow({u06} 0 0 #fff) drop-shadow(-{u06} 0 0 #fff) drop-shadow(0 {u06} 0 #fff) drop-shadow(0 -{u06} 0 #fff) drop-shadow({u2} {u2} 0 #1B1B3A)", "layouts": ["tilt", "bubble", "card"],
+    },
+    "news": {  # a broadcast: hard edges, a red bar, a ticker
+        "bgs": {"dark": "background:linear-gradient(180deg,#141414,#050505)", "gradient": "background:linear-gradient(180deg,{p},#3A0505)", "light": "background:#F2F2F2",
+                "grid": "background:#0E0E0E;background-image:linear-gradient(90deg,rgba(255,255,255,.04) 1px,transparent 1px);background-size:40px 100%",
+                "dots": "background:#F2F2F2"},
+        "light": ["light", "dots"], "frame": "border-left:{u2} solid {p}", "tilt": 0, "upper": True, "kicker": "tag", "enter": "wipe",
+        "ease": "power4.out", "deco": "ticker", "move": 0.35, "char_w": 0.45, "outline": "", "layouts": ["split", "window", "card"], "square": True,
+    },
+    "tech": {  # a developer's screen: app windows, mono type, a blinking cursor
+        "bgs": {"dark": "background:#0B0F14;background-image:radial-gradient({a}22 1px,transparent 1px);background-size:22px 22px", "gradient": "background:linear-gradient(160deg,#0B0F14,#0F2A22)",
+                "grid": "background:#0B0F14;background-image:linear-gradient({a}1F 1px,transparent 1px),linear-gradient(90deg,{a}1F 1px,transparent 1px);background-size:48px 48px",
+                "light": "background:#E9EEF2", "dots": "background:#0B0F14"},
+        "light": ["light"], "frame": "border:solid #1F2937;border-width:{u5} {u06} {u06};box-shadow:0 {u2} {u7} rgba(0,0,0,.55)", "tilt": 0, "upper": False,
+        "kicker": "prompt", "enter": "type", "ease": "none", "deco": "chrome", "move": 0.4, "char_w": 0.62, "outline": "drop-shadow(0 0 {u2} rgba(52,211,153,.35))", "layouts": ["window", "split", "card"], "fonts": {"Mono": "SpaceMono-Bold.ttf"},
+    },
+    "retro": {  # the 80s: sunset stripes, warm film, things slide in
+        "bgs": {"gradient": "background:linear-gradient(180deg,#2B0F3A,{p} 60%,#F59E0B)", "dark": "background:#2A160A",
+                "light": "background:#F6E7C8", "grid": "background:linear-gradient(180deg,#1A0B24 55%,#3B0F3A);background-image:linear-gradient(#F59E0B55 2px,transparent 2px),linear-gradient(90deg,#F59E0B55 2px,transparent 2px);background-size:60px 60px",
+                "dots": "background:{p};background-image:repeating-linear-gradient(180deg,rgba(255,255,255,.12) 0 6px,transparent 6px 18px)"},
+        "light": ["light"], "frame": "border:{u06} solid #F6E7C8;box-shadow:0 0 0 {u06} {s}", "tilt": -2, "upper": True, "kicker": "plain", "enter": "slide",
+        "ease": "power3.out", "deco": "sun", "move": 0.45, "char_w": 0.85, "outline": "drop-shadow({u2} {u2} 0 #2B0F3A)", "layouts": ["tilt", "card", "circle"],
+    },
+    "luxury": {  # black and gold: thin lines, wide tracking, slow and still
+        "bgs": {"dark": "background:radial-gradient(circle at 50% 40%,#17130E,#050403 80%)", "gradient": "background:linear-gradient(180deg,#0C0A08,#1C150B)",
+                "light": "background:#F1EBDD", "grid": "background:#0C0A08", "dots": "background:#0C0A08"},
+        "light": ["light"], "frame": "outline:1px solid {a};outline-offset:{u2}", "tilt": 0, "upper": True, "kicker": "rule", "enter": "slow",
+        "ease": "sine.inOut", "deco": "corners", "move": 0.7, "char_w": 0.62, "outline": "drop-shadow(0 {u3} {u9} rgba(0,0,0,.7))", "layouts": ["card", "circle"], "square": True,
+    },
+    "handwritten": {  # a notebook: marker type, scribbled arrows and underlines
+        "bgs": {"light": "background:#FFFDF5;background-image:linear-gradient(#A5B4FC55 1px,transparent 1px);background-size:100% 40px",
+                "gradient": "background:{p}", "dark": "background:#1E1E1E", "grid": "background:#FFFDF5;background-image:linear-gradient(#11111114 1px,transparent 1px),linear-gradient(90deg,#11111114 1px,transparent 1px);background-size:36px 36px",
+                "dots": "background:{p}"},
+        "light": ["light", "grid", "gradient", "dots"], "frame": "border:{u06} solid #111111", "tilt": 2, "upper": False, "kicker": "plain", "enter": "wiggle",
+        "ease": "back.out(2)", "deco": "scribble", "move": 0.45, "char_w": 0.62, "outline": "drop-shadow({u06} 0 0 #fff) drop-shadow(-{u06} 0 0 #fff) drop-shadow(0 {u06} 0 #fff) drop-shadow(0 -{u06} 0 #fff)", "layouts": ["tilt", "card", "bubble"],
+    },
+    "podcast": {  # a studio: deep blue, round frames, sound bars
+        "bgs": {"gradient": "background:radial-gradient(circle at 50% 30%,{p},#060B1F 75%)", "dark": "background:#0A1024", "light": "background:#EEF2FF",
+                "grid": "background:#0A1024;background-image:radial-gradient({a}33 2px,transparent 2px);background-size:26px 26px", "dots": "background:{p}"},
+        "light": ["light"], "frame": "box-shadow:0 0 0 {u06} {a},0 {u2} {u7} rgba(0,0,0,.5)", "tilt": 0, "upper": False, "kicker": "pill", "enter": "rise",
+        "ease": "power3.out", "deco": "bars", "move": 0.45, "char_w": 0.66, "outline": "drop-shadow(0 {u2} {u7} rgba(0,0,0,.5))", "layouts": ["circle", "bubble", "split"],
+    },
+}
 SCENE_BACKGROUNDS = ("grid", "gradient", "dark", "light", "dots")
+
+
+def scene_kit(look: dict) -> dict:
+    return {**SCENE_KITS["default"], **SCENE_KITS.get(look.get("theme") or "", {})}
 
 
 def scene_background(kind: str, look: dict, project: Path, plan_dir: Path) -> tuple[str, bool]:
     """CSS for a scene's background and whether text on it should be dark (pure but for copying a picture)."""
     p, a = look["primary"], look["accent"]
+    kit = scene_kit(look)
+    if kind in kit["bgs"]:
+        return kit["bgs"][kind].format(p=p, s=look["secondary"], a=a), kind in kit["light"]
     if kind == "light":
         return "background:#F3EFE6;background-image:radial-gradient(rgba(0,0,0,.07) 1.5px,transparent 1.5px);background-size:28px 28px", True
     if kind == "dark":
@@ -1889,48 +2289,90 @@ def readable_accent(accent: str, on_light: bool) -> str:
     return "#1F1F1F"  # a light accent (yellow) can't be read as text on paper: dark ink instead (big words get a highlighter)
 
 
-def fit_title(text: str, width: float, height: float, biggest: float) -> int:
-    """A headline size that fits its box: uppercase bold, about 0.6 of the size per letter, 1.05 line height (pure)."""
+def fit_title(text: str, width: float, height: float, biggest: float, char_w: float = 0.6) -> int:
+    """A headline size that fits its box: about char_w of the size per letter (0.6 for a bold condensed face, more for
+    wide display faces), 1.05 line height (pure)."""
     size = biggest
     while size > 14:
-        per_line = max(1, int(width / (size * 0.6)))
+        per_line = max(1, int(width * 0.95 / (size * char_w)))  # a little room: real letters vary
         lines, cur = 1, 0
         for word in text.split():
             if cur and cur + 1 + len(word) > per_line:
                 lines, cur = lines + 1, len(word)
             else:
                 cur += (1 if cur else 0) + len(word)
-        if lines * size * 1.05 <= height:
+        longest = max((len(word) for word in text.split()), default=0)
+        if lines * size * 1.05 <= height and longest <= per_line:  # and no single word wider than the box
             break
         size *= 0.92
     return round(size)
 
 
+def scene_fonts(kit: dict, project: Path) -> str:
+    """@font-face rules for a kit's own fonts (copied into the page's folder); empty when the kit uses the theme font."""
+    rules = []
+    for role, name in (kit.get("fonts") or {}).items():
+        found = ensure_fonts([name]).get(name)
+        if found:
+            (project / "fonts").mkdir(exist_ok=True)
+            shutil.copy2(found, project / "fonts" / name)
+            rules.append(f'@font-face{{font-family:"Kit{role}";src:url("fonts/{name}")}}')
+    return f"<style>{''.join(rules)}</style>" if rules else ""
+
+
+def face_circle(face, w: int, h: int, layout: str) -> tuple[dict, tuple[float, float, float]]:
+    """Moves for a round frame on the face: GSAP values (transform from the top left) and the circle on screen
+    (centre x, centre y, radius) (pure). Without a face, the middle of the upper half."""
+    fx, fy, fh = ((face[0] + face[2] / 2), (face[1] + face[3] / 2), face[3]) if face else (w / 2, h * 0.36, w * 0.28)
+    r_src = max(fh * 1.3, w * 0.12)
+    cx, cy, r = (w / 2, h * 0.64, w * 0.3) if layout == "circle" else (w * 0.27, h * 0.8, w * 0.17)
+    s = r / r_src
+    return ({"transformOrigin": "0 0", "scale": round(s, 4), "x": round(cx - s * fx), "y": round(cy - s * fy),
+             "clipPath": f"circle({round(r_src)}px at {round(fx)}px {round(fy)}px)"}, (cx, cy, r))
+
+
+NO_CLIP = "circle(4000px at 0px 0px)"  # covers the whole frame; same form as a face circle, so GSAP can tween between them
+
+
 def motion_scene(mid: str, attrs: str, item: dict, t0: float, dur: float, w: int, h: int, look: dict, plan_dir: Path, project: Path) -> tuple[str, str]:
-    """A designed scene: the speaker's video moves into a card, a small window or the lower half over a background,
-    with a headline, a list or a big number; then it goes back to full screen. Contrast between neighbouring beats."""
-    layout = item.get("layout", "card")
+    """A designed scene: the speaker's video moves into a card, a window, the lower half, a tilted photo or a round
+    frame over a background, with a headline, a list or a big number, drawn in the theme's own style; then it goes back
+    to full screen. Contrast between neighbouring beats."""
+    layout = OLD_LAYOUTS.get(item.get("layout", "card"), item.get("layout", "card"))
     if layout not in SCENE_LAYOUTS:
         raise Problem(f"Scene layout '{layout}': use {', '.join(SCENE_LAYOUTS)}.")
+    kit = scene_kit(look)
+    item = {**item, "layout": layout}
+    u = min(w, h) / 100
+    uv = {f"u{k}": f"{round(float(k.replace('0', '0.', 1) if k.startswith('0') else k) * u)}px" for k in ("06", "2", "3", "5", "7", "9")}
     scale, dy, radius = SCENE_LAYOUTS[layout]
     bg_css, dark_text = scene_background(str(item.get("background", "grid")), look, project, plan_dir)
-    u = min(w, h) / 100
     ink = "#141414" if dark_text else "#FFFFFF"
     accent = look["accent"]
-    text_accent = readable_accent(accent, dark_text)  # small text in the accent: darker on paper
-    top_room = h * (0.5 - scale / 2 + dy)  # free space above the video
+    text_accent = readable_accent(accent, dark_text)
+    round_frame = layout in ("circle", "bubble")
+    if round_frame:
+        moves, (cx, cy, r) = face_circle(item.get("_face"), w, h, layout)
+        top_room = (cy - r) if layout == "circle" else h * 0.66
+    else:
+        top_room = h * (0.5 - scale / 2 + dy)
     room = max(top_room - h * 0.06 - 4 * u, h * 0.12)
     rows = len(item.get("items") or []) * 9.5 * u + (6.5 * u if item.get("kicker") else 0) + (7 * u if item.get("sub") else 0) + (24 * u if item.get("number") is not None else 0)
-    title_fs = fit_title(str(item.get("title") or ""), w - 14 * u, max(room - rows, room * 0.35), 11 * u)
+    title_fs = fit_title(str(item.get("title") or ""), w - 14 * u, max(room - rows, room * 0.35), (14 if layout == "bubble" else 11) * u, float(kit.get("char_w", 0.6)))
+    upper = kit["upper"]
     parts = []
     if item.get("kicker"):
-        parts.append(f'<div class="sc-kick" style="color:{text_accent}">{esc(item["kicker"])}</div>')
+        parts.append(f'<div class="sc-kick sc-k-{kit["kicker"]}" style="color:{text_accent}">{esc(item["kicker"])}</div>')
     if item.get("title"):
         hl = {x.lower() for x in item.get("highlight") or []}
-        tint = (f' style="background:{accent};color:{ink};padding:0 .1em;border-radius:.08em"' if dark_text  # a highlighter on paper
-                else f' style="color:{accent}"')
+        if kit.get("accent_style") == "italic":  # the word that matters in the italic accent face
+            tint = f' style="color:{text_accent};font-family:KitAccent,serif;font-style:italic;text-transform:none"'
+        elif dark_text:
+            tint = f' style="background:{accent};color:{ink};padding:0 .1em;border-radius:.08em"'
+        else:
+            tint = f' style="color:{accent}"'
         words = "".join(f'<span class="sc-w"{tint if x.lower().strip(".,!?") in hl else ""}>{esc(x)}</span> ' for x in str(item["title"]).split())
-        parts.append(f'<div class="sc-title" style="color:{ink};font-size:{title_fs}px">{words}</div>')
+        parts.append(f'<div class="sc-title" style="color:{ink};font-size:{title_fs}px;text-transform:{"uppercase" if upper else "none"}">{words}</div>')
     if item.get("number") is not None:
         n = item["number"] if isinstance(item["number"], dict) else {"to": item["number"]}
         parts.append(f'<div class="sc-num" style="color:{text_accent}">{esc(n.get("prefix", ""))}<span class="sc-v">{float(n.get("from", 0)):,.0f}</span>{esc(n.get("suffix", ""))}</div>'
@@ -1941,22 +2383,158 @@ def motion_scene(mid: str, attrs: str, item: dict, t0: float, dur: float, w: int
         parts.append(f'<div class="sc-sub" style="color:{ink}">{esc(item["sub"])}</div>')
     text_h = max(top_room - 6 * u, h * 0.12)
     content = f'<div class="sc-text" style="top:{round(h * 0.06)}px;height:{round(text_h)}px">{"".join(parts)}</div>' if parts else ""
+    deco = scene_deco(kit["deco"], mid, w, h, u, accent, ink, item)
+    ring = (f'<div class="sc-ring" style="left:{round(cx - r)}px;top:{round(cy - r)}px;width:{round(2 * r)}px;height:{round(2 * r)}px;'
+            f'border-color:{accent if not dark_text else ink}"></div>') if round_frame else ""
     text_attrs = attrs.replace(f'id="{mid}"', f'id="{mid}t"')
-    html = f'<div {attrs} class="sc-bg" style="{bg_css}"></div><div {text_attrs} class="g sc-layer">{content}</div>'
-    t_in, t_out = t0, max(t0 + 0.6, t0 + dur - 0.38)
-    js = (f'tl.fromTo("video.base",{{scale:1,y:0,borderRadius:0}},{{scale:{scale},y:{round(h * dy)},borderRadius:{round(w * radius / scale)},boxShadow:"0 {round(2 * u)}px {round(6 * u)}px rgba(0,0,0,.45)",duration:0.45,ease:"power3.inOut"}},{t_in:.3f})'
-          f'.to("video.base",{{scale:1,y:0,borderRadius:0,boxShadow:"0 0 0 rgba(0,0,0,0)",duration:0.38,ease:"power3.inOut"}},{t_out:.3f});')
+    kit_class = f"kit-{look.get('theme') or 'default'}"
+    html = (scene_fonts(kit, project) + f'<div {attrs} class="sc-bg {kit_class}" style="{bg_css}">{deco}</div>'
+            f'<div {text_attrs} class="g sc-layer {kit_class}">{ring}{content}</div>')
+    move = float(kit["move"])
+    t_in, t_out = t0, max(t0 + 0.6, t0 + dur - move * 0.85)
+    tilt = float(kit["tilt"]) * (1 if (sum(map(ord, mid)) % 2) else -1) if layout in ("card", "tilt", "window", "split") else 0.0
+    if layout == "tilt":
+        tilt = tilt or 4.0
+    if round_frame:
+        placed = dict(moves, rotation=0, borderRadius=0, borderWidth=0, boxShadow="0 0 0 rgba(0,0,0,0)")
+    else:
+        frame = kit["frame"].format(a=accent, s=look["secondary"], p=look["primary"], **uv)
+        placed = {"transformOrigin": "50% 50%", "scale": scale, "y": round(h * dy), "rotation": tilt, "borderRadius": round(w * radius / scale) if not kit.get("square") else 0,
+                  "boxShadow": f"0 {round(2 * u)}px {round(6 * u)}px rgba(0,0,0,.45)"}
+        placed.update(css_to_gsap(frame, scale))
+    placed_js = ",".join(f'{k}:{json.dumps(v)}' for k, v in placed.items())
+    full = '{transformOrigin:"50% 50%",scale:1,x:0,y:0,rotation:0,borderRadius:0,clipPath:"' + NO_CLIP + '",borderWidth:0,boxShadow:"0 0 0 rgba(0,0,0,0)"}'
+    # Back-to-back scenes in the same layout (a countdown, a list): the video stays where it is and only the background
+    # and words change, so the change itself is the beat and nothing jumps back and forth.
+    if item.get("_hold_in"):
+        js = f'tl.set("video.base",{{autoAlpha:1,{placed_js}}},{t_in:.3f});'
+    else:
+        js = f'tl.set("video.base",{{autoAlpha:1}},{t_in:.3f});tl.fromTo("video.base",{full},{{{placed_js},duration:{move},ease:"power3.inOut"}},{t_in:.3f});'
+    if not item.get("_hold_out"):
+        js += f'tl.to("video.base",{{{full[1:-1]},duration:{move * 0.85:.2f},ease:"power3.inOut"}},{t_out:.3f});'
+    if round_frame:
+        js += f'tl.from("#{mid}t .sc-ring",{{scale:0.6,autoAlpha:0,duration:{move},ease:"power3.out"}},{t_in:.3f});'
+        if not item.get("_hold_out"):
+            js += f'tl.to("#{mid}t .sc-ring",{{autoAlpha:0,duration:0.2}},{t_out:.3f});'
+    js += scene_deco_js(kit["deco"], mid, t_in, dur, u)
     if parts:
-        js += (f'tl.from("#{mid}t .sc-kick, #{mid}t .sc-sub",{{y:{round(3 * u)},autoAlpha:0,duration:0.3}},{t_in + 0.3:.3f});'
-               f'tl.from("#{mid}t .sc-w",{{y:{round(6 * u)},autoAlpha:0,duration:0.32,stagger:0.07,ease:"back.out(2)"}},{t_in + 0.25:.3f});'
-               f'tl.from("#{mid}t .sc-row",{{x:-{round(12 * u)},autoAlpha:0,duration:0.3,stagger:{min(0.6, max(0.18, dur * 0.5 / max(1, len(item.get("items") or [1])))):.2f},ease:"power3.out"}},{t_in + 0.45:.3f});'
-               f'tl.to("#{mid}t .sc-text",{{autoAlpha:0,duration:0.25}},{t_out - 0.05:.3f});')
+        js += scene_enter_js(kit, mid, t_in, t_out, dur, u, len(item.get("items") or []))
         if item.get("number") is not None:
             n = item["number"] if isinstance(item["number"], dict) else {"to": item["number"]}
             js += (f'(function(){{const o={{v:{float(n.get("from", 0))}}};const el=document.querySelector("#{mid}t .sc-v");'
-                   f'tl.from("#{mid}t .sc-num",{{scale:0.6,autoAlpha:0,duration:0.35,ease:"back.out(2)"}},{t_in + 0.3:.3f});'
+                   f'tl.from("#{mid}t .sc-num",{{scale:0.6,autoAlpha:0,duration:0.35,ease:"{kit["ease"]}"}},{t_in + 0.3:.3f});'
                    f'tl.to(o,{{v:{float(n.get("to", 0))},duration:{max(0.6, min(dur - 1.2, 2.2)):.2f},ease:"power2.out",onUpdate:()=>{{el.textContent=Math.round(o.v).toLocaleString("en-US");}}}},{t_in + 0.4:.3f});}})();')
     return html, js
+
+
+def css_to_gsap(css: str, scale: float) -> dict:
+    """A kit's frame CSS (border, shadow) as GSAP properties for the video element (pure). Sizes are divided by the
+    scale, so a border looks the same thickness on screen whatever size the video is."""
+    out = {}
+    for part in filter(None, (p.strip() for p in css.split(";"))):
+        key, _, val = part.partition(":")
+        key = key.strip()
+        val = re.sub(r"(\d+(?:\.\d+)?)px", lambda m: f"{float(m.group(1)) / max(scale, 0.05):.1f}px", val.strip())
+        camel = re.sub(r"-([a-z])", lambda m: m.group(1).upper(), key)
+        out[camel] = val
+    return out
+
+
+def scene_deco(kind: str, mid: str, w: int, h: int, u: float, accent: str, ink: str, item: dict) -> str:
+    """Decoration drawn on a scene's background, in the theme's vocabulary."""
+    if kind == "folio":  # magazine page furniture: hairlines and a page number
+        return (f'<div class="dc-rule" style="top:{round(h * 0.035)}px;background:{ink}"></div>'
+                f'<div class="dc-folio" style="color:{ink}">No. {sum(map(ord, mid)) % 90 + 10:02d}</div>'
+                f'<div class="dc-rule dc-low" style="bottom:{round(h * 0.03)}px;background:{ink}"></div>')
+    if kind == "blobs":  # playful: candy blobs in the corners
+        return (f'<div class="dc-blob" style="left:-{round(10 * u)}px;top:{round(h * 0.55)}px;width:{round(34 * u)}px;height:{round(34 * u)}px;background:{accent}"></div>'
+                f'<div class="dc-blob" style="right:-{round(8 * u)}px;top:{round(h * 0.08)}px;width:{round(26 * u)}px;height:{round(26 * u)}px;background:#FFFFFF55"></div>')
+    if kind == "ticker":  # news: a red bar along the bottom with the headline running
+        words = esc(" • ".join(str(x) for x in [item.get("kicker"), item.get("title")] if x) or "")
+        return (f'<div class="dc-tick" style="background:#B91C1C"><span class="dc-live">LIVE</span><span class="dc-run">{words} • {words} • {words}</span></div>')
+    if kind == "chrome":  # tech: window dots and a prompt line
+        return f'<div class="dc-dots"><i style="background:#F87171"></i><i style="background:#FBBF24"></i><i style="background:#34D399"></i></div>'
+    if kind == "sun":  # retro: a striped sun low on the horizon
+        return f'<div class="dc-sun"></div>'
+    if kind == "corners":  # luxury: thin gold corner marks
+        return "".join(f'<div class="dc-corner dc-{pos}" style="border-color:{accent}"></div>' for pos in ("tl", "tr", "bl", "br"))
+    if kind == "scribble":  # handwritten: a marker arrow pointing at the video and an underline
+        return (f'<svg class="dc-scr" viewBox="0 0 200 120" style="left:{round(58 * u)}px;top:{round(h * 0.33)}px;width:{round(34 * u)}px">'
+                f'<path d="M10 20 C 80 10, 150 30, 170 100 M150 80 L172 104 L184 74" fill="none" stroke="{ink}" stroke-width="6" stroke-linecap="round"/></svg>')
+    if kind == "bars":  # podcast: a row of sound bars
+        return '<div class="dc-bars">' + "".join(f'<i style="background:{accent}"></i>' for _ in range(18)) + "</div>"
+    if kind == "streaks":  # neon light streaks crossing the room
+        return (f'<div class="dc-streak" style="top:{round(h * 0.18)}px;background:linear-gradient(90deg,transparent,{accent},transparent)"></div>'
+                f'<div class="dc-streak dc-s2" style="top:{round(h * 0.52)}px;background:linear-gradient(90deg,transparent,#FF2BD6,transparent)"></div>'
+                f'<div class="dc-scan"></div>')
+    return ""
+
+
+def scene_deco_js(kind: str, mid: str, t0: float, dur: float, u: float) -> str:
+    if kind == "folio":
+        return f'tl.from("#{mid} .dc-rule",{{scaleX:0,transformOrigin:"left",duration:0.7,ease:"power2.out"}},{t0 + 0.1:.3f});'
+    if kind == "streaks":
+        return (f'tl.fromTo("#{mid} .dc-streak",{{x:"-120%"}},{{x:"120%",duration:{max(1.2, dur):.2f},ease:"none",stagger:0.3}},{t0:.3f});')
+    if kind == "blobs":
+        return f'tl.from("#{mid} .dc-blob",{{scale:0,duration:0.5,ease:"back.out(3)",stagger:0.1}},{t0:.3f}).to("#{mid} .dc-blob",{{y:"-=20",yoyo:true,repeat:3,duration:{max(0.3, dur / 4):.2f},ease:"sine.inOut"}},{t0 + 0.5:.3f});'
+    if kind == "ticker":
+        return f'tl.from("#{mid} .dc-tick",{{yPercent:100,duration:0.3,ease:"power3.out"}},{t0:.3f}).fromTo("#{mid} .dc-run",{{x:0}},{{x:-{round(60 * u)},duration:{dur:.2f},ease:"none"}},{t0:.3f});'
+    if kind == "corners":
+        return f'tl.from("#{mid} .dc-corner",{{autoAlpha:0,scale:1.3,duration:0.9,ease:"sine.out"}},{t0:.3f});'
+    if kind == "scribble":
+        return f'tl.fromTo("#{mid} .dc-scr path",{{strokeDasharray:400,strokeDashoffset:400}},{{strokeDashoffset:0,duration:0.6,ease:"power1.inOut"}},{t0 + 0.4:.3f});'
+    if kind == "bars":
+        return f'tl.fromTo("#{mid} .dc-bars i",{{scaleY:0.2}},{{scaleY:1,yoyo:true,repeat:{max(1, int(dur / 0.25))},duration:0.25,ease:"sine.inOut",stagger:{{each:0.04,from:"random"}}}},{t0:.3f});'
+    if kind == "sun":
+        return f'tl.from("#{mid} .dc-sun",{{yPercent:40,autoAlpha:0,duration:0.8,ease:"power2.out"}},{t0:.3f});'
+    return ""
+
+
+def scene_enter_js(kit: dict, mid: str, t_in: float, t_out: float, dur: float, u: float, n_items: int) -> str:
+    """How the words arrive, in the theme's manner."""
+    enter, ease = kit["enter"], kit["ease"]
+    gap = min(0.6, max(0.18, dur * 0.5 / max(1, n_items)))
+    if enter == "fade":  # editorial: words rise softly from behind a line, nothing bounces
+        js = (f'tl.from("#{mid}t .sc-kick, #{mid}t .sc-sub",{{autoAlpha:0,duration:0.6,ease:"{ease}"}},{t_in + 0.3:.3f});'
+              f'tl.from("#{mid}t .sc-w",{{yPercent:60,autoAlpha:0,duration:0.7,stagger:0.06,ease:"{ease}"}},{t_in + 0.35:.3f});'
+              f'tl.from("#{mid}t .sc-row",{{autoAlpha:0,y:{round(2 * u)},duration:0.5,stagger:{gap:.2f},ease:"{ease}"}},{t_in + 0.5:.3f});')
+    elif enter == "flicker":  # neon: switches on with a flicker
+        js = (f'tl.from("#{mid}t .sc-kick, #{mid}t .sc-sub",{{autoAlpha:0,duration:0.25}},{t_in + 0.2:.3f});'
+              f'tl.fromTo("#{mid}t .sc-w",{{autoAlpha:0}},{{keyframes:[{{autoAlpha:1,duration:0.05}},{{autoAlpha:0.2,duration:0.05}},{{autoAlpha:1,duration:0.05}},{{autoAlpha:0.5,duration:0.04}},{{autoAlpha:1,duration:0.06}}],stagger:0.06}},{t_in + 0.25:.3f});'
+              f'tl.from("#{mid}t .sc-row",{{x:-{round(8 * u)},autoAlpha:0,duration:0.25,stagger:{gap:.2f},ease:"{ease}"}},{t_in + 0.4:.3f});')
+    elif enter == "pop":  # playful: words bounce in big
+        js = (f'tl.from("#{mid}t .sc-kick, #{mid}t .sc-sub",{{scale:0,duration:0.35,ease:"{ease}"}},{t_in + 0.25:.3f});'
+              f'tl.from("#{mid}t .sc-w",{{scale:0,rotation:-12,duration:0.4,stagger:0.08,ease:"{ease}"}},{t_in + 0.25:.3f});'
+              f'tl.from("#{mid}t .sc-row",{{scale:0,duration:0.35,stagger:{gap:.2f},ease:"{ease}"}},{t_in + 0.45:.3f});')
+    elif enter == "wipe":  # news: hard wipes
+        js = (f'tl.from("#{mid}t .sc-kick",{{clipPath:"inset(0 100% 0 0)",duration:0.25,ease:"{ease}"}},{t_in + 0.15:.3f});'
+              f'tl.from("#{mid}t .sc-title, #{mid}t .sc-num",{{clipPath:"inset(0 100% 0 0)",duration:0.4,ease:"{ease}"}},{t_in + 0.25:.3f});'
+              f'tl.from("#{mid}t .sc-row, #{mid}t .sc-sub",{{clipPath:"inset(0 100% 0 0)",duration:0.3,stagger:{gap:.2f},ease:"{ease}"}},{t_in + 0.45:.3f});')
+    elif enter == "type":  # tech: words typed out
+        js = (f'tl.from("#{mid}t .sc-kick, #{mid}t .sc-sub",{{autoAlpha:0,duration:0.01}},{t_in + 0.2:.3f});'
+              f'tl.from("#{mid}t .sc-w",{{autoAlpha:0,duration:0.01,stagger:0.09}},{t_in + 0.25:.3f});'
+              f'tl.from("#{mid}t .sc-row",{{autoAlpha:0,duration:0.01,stagger:{gap:.2f}}},{t_in + 0.5:.3f});')
+    elif enter == "slow":  # luxury: wide tracking settles, slow fade
+        js = (f'tl.from("#{mid}t .sc-kick, #{mid}t .sc-sub",{{autoAlpha:0,letterSpacing:"0.6em",duration:1.0,ease:"{ease}"}},{t_in + 0.2:.3f});'
+              f'tl.from("#{mid}t .sc-title",{{autoAlpha:0,letterSpacing:"0.25em",duration:1.1,ease:"{ease}"}},{t_in + 0.3:.3f});'
+              f'tl.from("#{mid}t .sc-row, #{mid}t .sc-num",{{autoAlpha:0,duration:0.8,stagger:{gap:.2f},ease:"{ease}"}},{t_in + 0.5:.3f});')
+    elif enter == "wiggle":  # handwritten: words drop in with a wobble
+        js = (f'tl.from("#{mid}t .sc-kick, #{mid}t .sc-sub",{{autoAlpha:0,rotation:-6,duration:0.3}},{t_in + 0.25:.3f});'
+              f'tl.from("#{mid}t .sc-w",{{y:-{round(4 * u)},rotation:"random(-14,14)",autoAlpha:0,duration:0.35,stagger:0.07,ease:"{ease}"}},{t_in + 0.25:.3f});'
+              f'tl.from("#{mid}t .sc-row",{{x:-{round(6 * u)},rotation:-4,autoAlpha:0,duration:0.3,stagger:{gap:.2f},ease:"{ease}"}},{t_in + 0.45:.3f});')
+    elif enter == "slide":  # retro: everything slides in from the side
+        js = (f'tl.from("#{mid}t .sc-kick, #{mid}t .sc-sub",{{x:-{round(30 * u)},autoAlpha:0,duration:0.4,ease:"{ease}"}},{t_in + 0.2:.3f});'
+              f'tl.from("#{mid}t .sc-w",{{x:-{round(30 * u)},autoAlpha:0,duration:0.4,stagger:0.05,ease:"{ease}"}},{t_in + 0.25:.3f});'
+              f'tl.from("#{mid}t .sc-row",{{x:-{round(30 * u)},autoAlpha:0,duration:0.35,stagger:{gap:.2f},ease:"{ease}"}},{t_in + 0.45:.3f});')
+    elif enter == "blur":  # minimal: soft focus in
+        js = (f'tl.from("#{mid}t .sc-kick, #{mid}t .sc-sub",{{autoAlpha:0,filter:"blur(8px)",duration:0.6,ease:"{ease}"}},{t_in + 0.25:.3f});'
+              f'tl.from("#{mid}t .sc-w",{{autoAlpha:0,filter:"blur(10px)",duration:0.5,stagger:0.08,ease:"{ease}"}},{t_in + 0.3:.3f});'
+              f'tl.from("#{mid}t .sc-row, #{mid}t .sc-num",{{autoAlpha:0,filter:"blur(8px)",duration:0.5,stagger:{gap:.2f},ease:"{ease}"}},{t_in + 0.45:.3f});')
+    else:  # rise
+        js = (f'tl.from("#{mid}t .sc-kick, #{mid}t .sc-sub",{{y:{round(3 * u)},autoAlpha:0,duration:0.3}},{t_in + 0.3:.3f});'
+              f'tl.from("#{mid}t .sc-w",{{y:{round(6 * u)},autoAlpha:0,duration:0.32,stagger:0.07,ease:"{ease}"}},{t_in + 0.25:.3f});'
+              f'tl.from("#{mid}t .sc-row",{{x:-{round(12 * u)},autoAlpha:0,duration:0.3,stagger:{gap:.2f},ease:"power3.out"}},{t_in + 0.45:.3f});')
+    return js + f'tl.to("#{mid}t .sc-text",{{autoAlpha:0,duration:0.25}},{t_out - 0.05:.3f});'
 
 
 def motion_glass(mid: str, attrs: str, item: dict, t0: float, dur: float, w: int, h: int, pos: str) -> tuple[str, str]:
@@ -2151,6 +2729,41 @@ video.base{{z-index:1;transform-origin:50% 50%}}
 .sc-num{{font-size:{round(17 * u)}px;line-height:1;font-weight:900}}
 .sc-sub{{font-size:{round(5.2 * u)}px;font-weight:700;opacity:.9}}
 .sc-row{{font-size:{round(7.2 * u)}px;line-height:1.1;font-weight:900;display:flex;align-items:center;gap:{round(2.6 * u)}px}}
+.sc-layer{{z-index:4}}
+.sc-ring{{position:absolute;border:{max(3, round(0.8 * u))}px solid;border-radius:50%;box-sizing:border-box}}
+.dc-rule{{position:absolute;left:{round(6 * u)}px;right:{round(6 * u)}px;height:{max(1, round(0.25 * u))}px;opacity:.55}}
+.dc-folio{{position:absolute;right:{round(6 * u)}px;top:{round(h * 0.042)}px;font-family:KitMono,monospace;font-size:{round(2.6 * u)}px;letter-spacing:.12em;opacity:.7}}
+.dc-streak{{position:absolute;left:0;width:100%;height:{max(2, round(0.5 * u))}px;filter:blur({max(1, round(0.3 * u))}px);opacity:.9}}
+.dc-scan{{position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(255,255,255,.035) 0 2px,transparent 2px 5px)}}
+.dc-blob{{position:absolute;border-radius:50%}}
+.dc-tick{{position:absolute;left:0;right:0;bottom:{round(h * 0.03)}px;height:{round(6 * u)}px;display:flex;align-items:center;overflow:hidden;color:#fff;font-size:{round(3.2 * u)}px;font-weight:800;white-space:nowrap}}
+.dc-live{{background:#fff;color:#B91C1C;padding:0 {round(2 * u)}px;height:100%;display:flex;align-items:center;margin-right:{round(2 * u)}px;flex:none}}
+.dc-dots{{position:absolute;left:{round(6 * u)}px;top:{round(h * 0.03)}px;display:flex;gap:{round(1.4 * u)}px}}
+.dc-dots i{{width:{round(2.4 * u)}px;height:{round(2.4 * u)}px;border-radius:50%;display:block}}
+.dc-sun{{position:absolute;left:50%;top:{round(h * 0.42)}px;width:{round(70 * u)}px;height:{round(70 * u)}px;margin-left:-{round(35 * u)}px;border-radius:50%;background:repeating-linear-gradient(180deg,#FDBA74 0 {round(4 * u)}px,transparent {round(4 * u)}px {round(5.5 * u)}px);opacity:.55}}
+.dc-corner{{position:absolute;width:{round(9 * u)}px;height:{round(9 * u)}px;border:solid;border-width:0}}
+.dc-tl{{left:{round(4 * u)}px;top:{round(4 * u)}px;border-top-width:1px;border-left-width:1px}}.dc-tr{{right:{round(4 * u)}px;top:{round(4 * u)}px;border-top-width:1px;border-right-width:1px}}
+.dc-bl{{left:{round(4 * u)}px;bottom:{round(4 * u)}px;border-bottom-width:1px;border-left-width:1px}}.dc-br{{right:{round(4 * u)}px;bottom:{round(4 * u)}px;border-bottom-width:1px;border-right-width:1px}}
+.dc-scr{{position:absolute;overflow:visible}}
+.dc-bars{{position:absolute;left:{round(8 * u)}px;right:{round(8 * u)}px;bottom:{round(h * 0.035)}px;height:{round(8 * u)}px;display:flex;align-items:flex-end;gap:{round(0.8 * u)}px}}
+.dc-bars i{{flex:1;height:100%;border-radius:{round(0.5 * u)}px;transform-origin:bottom;display:block;opacity:.8}}
+.sc-k-pill{{align-self:flex-start;padding:{round(0.6 * u)}px {round(2.2 * u)}px;border-radius:{round(5 * u)}px;border:{max(2, round(0.35 * u))}px solid currentColor}}
+.sc-k-tag{{align-self:flex-start;background:#B91C1C;color:#fff !important;padding:{round(0.5 * u)}px {round(1.8 * u)}px}}
+.sc-k-prompt::before{{content:"> ";opacity:.7}}
+.kit-tech .sc-kick,.kit-tech .sc-row,.kit-tech .sc-sub{{font-family:KitMono,monospace}}
+.kit-luxury .sc-title{{letter-spacing:.06em;font-weight:400}}
+.kit-luxury .sc-kick{{letter-spacing:.4em;font-size:{round(3 * u)}px}}
+.kit-minimal .sc-title{{font-weight:600;letter-spacing:-.02em}}
+.kit-playful .sc-title{{-webkit-text-stroke:{max(1, round(0.25 * u))}px #1B1B3A}}
+.kit-editorial .sc-title{{font-weight:400;line-height:1.0;letter-spacing:-.01em}}
+.kit-editorial .sc-kick{{font-family:KitCaps,sans-serif;font-weight:600;letter-spacing:.32em;font-size:{round(3.2 * u)}px;padding-bottom:{round(1.2 * u)}px;border-bottom:{max(1, round(0.25 * u))}px solid currentColor;align-self:flex-start}}
+.kit-editorial .sc-row{{font-weight:400;font-size:{round(6.4 * u)}px}}
+.kit-editorial .sc-dot{{border-radius:0;height:{max(2, round(0.35 * u))}px;width:{round(4 * u)}px}}
+.kit-editorial .sc-sub{{font-family:KitCaps,sans-serif;font-weight:500;letter-spacing:.04em}}
+.kit-neon .sc-title{{text-shadow:0 0 {round(1.5 * u)}px currentColor,0 0 {round(5 * u)}px {a}}}
+.kit-neon .sc-kick{{font-family:KitMono,monospace;letter-spacing:.2em;text-shadow:0 0 {round(1.5 * u)}px currentColor}}
+.kit-neon .sc-dot{{box-shadow:0 0 {round(1.5 * u)}px currentColor}}
+.kit-neon .sc-row{{text-shadow:0 0 {round(1.2 * u)}px rgba(255,255,255,.6)}}
 .sc-dot{{width:{round(3.2 * u)}px;height:{round(3.2 * u)}px;border-radius:50%;flex:none}}
 .car{{perspective:{round(w * 2.2)}px}}
 .car-ring{{position:absolute;left:50%;top:0;width:0;height:100%;transform-style:preserve-3d}}
@@ -2196,10 +2809,21 @@ def apply_motion(out: Path, cfg: dict, brand: dict, timing: dict, w: int, h: int
     total = probe(out)["seconds"]
     look = brand_look(brand)
     items = [keep_off_face(item, timing.get("face"), w, h, timing.get("captions")) for item in cfg["motion"]]
+    order = sorted((item_window(it, timing, total)[0], k) for k, it in enumerate(items) if it.get("type") == "scene")
+    for (a1, k1), (a2, k2) in zip(order, order[1:]):  # same-layout scenes back to back: the video holds still between them
+        end1 = item_window(items[k1], timing, total)[1]
+        same = OLD_LAYOUTS.get(items[k1].get("layout", "card"), items[k1].get("layout", "card")) == OLD_LAYOUTS.get(items[k2].get("layout", "card"), items[k2].get("layout", "card"))
+        if same and a2 - end1 < 0.6:
+            items[k1] = {**items[k1], "_hold_out": True, "hold": max(0.0, a2 - (end1 - float(items[k1].get("hold", 0.3))) + 0.02)}
+            items[k2] = {**items[k2], "_hold_in": True}
     for k, item in enumerate(items):  # a flythrough takes as long as its chapters need, unless told
         if item.get("type") == "flythrough" and "seconds" not in item and not item.get("lines"):
             items[k] = {**item, "seconds": round(0.95 * len(item.get("chapters") or []) + 0.7, 2)}
     spans = [(*item_window(item, timing, total), k) for k, item in enumerate(items)]
+    cards = sorted((a, k) for a, b, k in spans if items[k].get("type") in ("card", "scene"))
+    for (a1, k1), (a2, k2) in zip(cards, cards[1:]):  # one card at a time: the earlier one leaves as the next arrives
+        if spans[k1][1] > a2 - 0.05 and "card" in (items[k1].get("type"), items[k2].get("type")):
+            spans[k1] = (spans[k1][0], max(spans[k1][0] + 0.8, a2 - 0.05), k1)
     base = out.with_name(out.stem + "_base" + out.suffix)
     out.replace(base)
     work = folder / f"{stem}_motion"
@@ -2220,6 +2844,8 @@ def apply_motion(out: Path, cfg: dict, brand: dict, timing: dict, w: int, h: int
                 item = items[k]
                 if item.get("type") == "feed":
                     item = {**item, "_base": (base_rel, a)}
+                if item.get("type") == "scene":
+                    item = {**item, "_face": timing.get("face")}
                 if item.get("type") == "flythrough":
                     item = {**item, "_stills": chapter_stills(base, item, timing, project, k)}
                 html, js = motion_item(k, item, ia - a, ib - ia, w, h, look, plan_dir, project)
@@ -2252,9 +2878,9 @@ def apply_motion(out: Path, cfg: dict, brand: dict, timing: dict, w: int, h: int
             inputs += ["-itsoffset", f"{a:.3f}", "-i", str(seg)]
             chain.append(f"[{label}][{g + 1}:v]overlay=0:0:eof_action=pass[o{g}]")
             label = f"o{g}"
-        quality = ["-c:v", "libx264", "-preset", "medium", "-crf", "19"] if final else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"]
+        quality = ["-c:v", "libx264", "-preset", "medium", "-crf", "19"] + SDR_TAGS if final else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"] + SDR_TAGS
         # The theme's sound as each graphic appears (unless "sounds": false), mixed under the voice.
-        pops = [(spans[k][0], items[k].get("sound") or ("whoosh" if items[k].get("type") == "scene" else look.get("sound"))) for k in range(len(items)) if cfg.get("sounds", True) and items[k].get("sound", True) is not False]
+        pops = [(spans[k][0], items[k].get("sound") or ("whoosh" if items[k].get("type") == "scene" else "pop" if items[k].get("type") == "card" else look.get("sound"))) for k in range(len(items)) if cfg.get("sounds", True) and items[k].get("sound", True) is not False]
         pops = [(t, sound_file(str(n))) for t, n in pops if n and sound_file(str(n))]
         audio = ["-map", "0:a?", "-c:a", "copy"]
         if pops and probe(base)["audio"]:
@@ -2551,7 +3177,7 @@ def apply_studio(out: Path, items: list[tuple[float, float, dict]], brand: dict,
             chain.append(f"[{g + 1}:v]scale={w}:{h},setsar=1[sf{g}]")
             chain.append(f"[{label}][sf{g}]overlay=0:0:enable='between(t,{s0:.3f},{s1 - 0.04:.3f})':eof_action=pass[so{g}]")
             label = f"so{g}"
-        quality = ["-c:v", "libx264", "-preset", "medium", "-crf", "19"] if final else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"]
+        quality = ["-c:v", "libx264", "-preset", "medium", "-crf", "19"] + SDR_TAGS if final else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"] + SDR_TAGS
         run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *inputs, "-filter_complex", ";".join(chain), "-map", f"[{label}]", "-map", "0:a?", "-c:a", "copy", *quality, "-movflags", "+faststart", str(out)])
         base.unlink(missing_ok=True)
         if final:
@@ -2753,7 +3379,7 @@ def split_graph(label: str, cfg: dict, w: int, h: int, fps: float, total: float,
     else:
         ci = add_input("-stream_loop", "-1", "-ss", f"{float(sp.get('start', 0)):.3f}", "-t", f"{total:.3f}", "-i", str(clip))
     graph = shape(label, "spm", w, h, w, h_main, 0.5, fps)
-    graph += shape(f"{ci}:v", "spc", info["width"], info["height"], w, h_clip, float(sp.get("focus_x", 0.5)), fps)
+    graph += shape(f"{ci}:v", "spc", info["width"], info["height"], w, h_clip, float(sp.get("focus_x", 0.5)), fps, "crop", info.get("hdr", False))
     order = "[spc][spm]" if sp.get("position") == "top" else "[spm][spc]"
     graph.append(f"{order}vstack=inputs=2,setsar=1[spv]")
     return graph, "spv"
@@ -2853,6 +3479,10 @@ def behind_ass(path: Path, w: int, h: int, items: list[tuple[float, float, dict]
                 lines.append(f"Dialogue: 0,{ass_time(t + offset)},{ass_time(b + offset)},Behind,,0,0,0,,{{\\move({x0},{wy},{w // 2},{wy},0,140)\\fs{wfs}\\frz{tilt}\\c{tint}}}{ass_text(word)}")
             continue
         text = ass_text(" ".join(words_))
+        if kind == "behind":  # one line as wide as the frame allows, whatever the font
+            fit = min(size, round(w * 0.94 / max(1, len(" ".join(words_)) * 0.68)))
+            lines.append(f"Dialogue: 0,{ass_time(a + offset)},{ass_time(b + offset)},Behind,,0,0,0,,{{\\pos({w // 2},{y})\\fs{fit}\\c{colour}\\fscx60\\fscy60\\t(0,220,\\fscx100\\fscy100)}}{text}")
+            continue
         if kind == "poster":  # as big as fits above the face: one line, or a word per line
             pfs, single = poster_size(words_, w, h, y, None if "y" in item else face)
             stacked = text if single else "\\N".join(ass_text(x) for x in words_)
@@ -2963,7 +3593,7 @@ def apply_behind(out: Path, items: list[tuple[float, float, dict]], brand: dict,
                     edge = max(4, round(min(w, h) * 0.025))
                     chain.append(f"[{label}]drawbox=x=0:y=0:w=iw:h=ih:color=white:t={edge}:enable='between(t,{a:.3f},{b:.3f})'[pf{k}]")
                     label = f"pf{k}"
-        quality = ["-c:v", "libx264", "-preset", "medium", "-crf", "19"] if final else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"]
+        quality = ["-c:v", "libx264", "-preset", "medium", "-crf", "19"] + SDR_TAGS if final else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"] + SDR_TAGS
         run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *inputs, "-filter_complex", ";".join(chain), "-map", f"[{label}]", "-map", "0:a?", "-c:a", "copy", *quality, "-movflags", "+faststart", str(out)], cwd=work)
         base.unlink(missing_ok=True)
         if final:
@@ -3035,6 +3665,18 @@ def with_style(cfg: dict) -> dict:
     return {**prefs, **cfg} if prefs else cfg
 
 
+def remember_look(cfg: dict) -> None:
+    """Keeps the theme and scene layouts of the person's last finals, so the next video can look different (no two
+    videos from one template)."""
+    theme = cfg.get("theme") if isinstance(cfg.get("theme"), str) else (cfg.get("theme") or {}).get("base")
+    layouts = sorted({m.get("layout", "card") for m in cfg.get("motion") or [] if m.get("type") == "scene"})
+    if not theme and not layouts:
+        return
+    style = load_style()
+    style["recent"] = (style.get("recent") or [])[-4:] + [{"date": time.strftime("%Y-%m-%d"), "theme": theme, "layouts": layouts}]
+    save_style(style)
+
+
 def cmd_style(args) -> None:
     style = load_style()
     changed = False
@@ -3058,7 +3700,9 @@ def cmd_style(args) -> None:
     prefs = style.get("preferences") or {}
     say("Their style (used for every video unless the plan says otherwise):",
         *(f"  {k}: {json.dumps(v)}" for k, v in prefs.items()) or ["  (nothing saved yet)"],
-        *(["What they've said before:"] + [f"  - {n}" for n in (style.get("notes") or [])[-12:]] if style.get("notes") else []))
+        *(["What they've said before:"] + [f"  - {n}" for n in (style.get("notes") or [])[-12:]] if style.get("notes") else []),
+        *(["Their last videos (pick a different theme and mix of layouts, unless they've chosen a fixed theme):"]
+          + [f"  - {r.get('date')}: theme {r.get('theme') or 'none'}, layouts {', '.join(r.get('layouts') or []) or 'none'}" for r in style.get("recent") or []] if style.get("recent") else []))
 
 
 def output_digest(cfg: dict, plan: dict, plan_dir: Path, final: bool) -> str:
@@ -3529,6 +4173,8 @@ def cmd_render(args) -> None:
         start = time.time()
         out, checks = render_output(plan_path.parent, cfg, plan, brand, args.final, version, folder)
         (folder / f"{name}_v{version}{'_final' if args.final else ''}.digest").write_text(digest)
+        if args.final:
+            remember_look(cfg)
         info = probe(out)
         made.append(f"{'Final' if args.final else f'Preview v{version}'} of {name}: {out} ({info['seconds']:.1f}s, {info['width']}x{info['height']}, made in {time.time() - start:.0f}s)")
         made += [f"  {c}" for c in checks]
@@ -3605,7 +4251,7 @@ def cmd_pace(args) -> None:
     say(json.dumps(nums),
         f"{nums['visual_changes']} visual changes in {nums['seconds']}s ({nums['changes_per_second']} a second); longest stretch with nothing changing: {nums['longest_still_seconds']}s."
         + (f" Talking speed {nums['words_per_second']} words a second; first word at {nums['first_word_seconds']}s." if nums["words_per_second"] else " (Transcribe it to also get the talking speed.)"),
-        "Short-form that holds attention usually changes something every 1 to 2 seconds and never sits still much over 3 seconds. "
+        "Short-form that holds attention: about 0.5 or more changes a second, and no still stretch longer than about 6 seconds. "
         "Graphics that move inside the picture (titles, counters) count less than cuts and scene changes; for those, step through frames.")
 
 
@@ -3762,7 +4408,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_music)
     p = sub.add_parser("pace", help="how busy a video is: visual changes a second, longest still stretch, talking speed")
     p.add_argument("file")
-    p.add_argument("--threshold", type=float, default=0.18, help="how big a change counts (0 to 1, default 0.18)")
+    p.add_argument("--threshold", type=float, default=0.1, help="how big a change counts (0 to 1, default 0.1)")
     p.set_defaults(fn=cmd_pace)
     p = sub.add_parser("probe", help="size and length for upload_from_computer")
     p.add_argument("file")

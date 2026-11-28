@@ -2282,6 +2282,8 @@ def cutout(src, dst):
     for i, (small, full) in enumerate(zip(read_frames(src, aw, ah, fr), read_frames(src, sw, sh, fr))):
         m, _ = trk(small, int(i / fps * 1000))
         m = cv2.resize(m, (sw, sh), interpolation=cv2.INTER_LINEAR)
+        k = max(3, (min(sw, sh) // 270) | 1)  # pull the edge in a little so no wall colour fringes the person
+        m = cv2.GaussianBlur(cv2.erode(m, np.ones((k, k), np.uint8)), (k, k), 0)
         enc.stdin.write(np.dstack([full, m]).tobytes())
     enc.stdin.close(); enc.wait()
     if enc.returncode: sys.exit('The cut-out video could not be written.')

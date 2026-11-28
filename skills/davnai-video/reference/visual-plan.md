@@ -14,8 +14,8 @@ beats). Write the beats in `beats.md` next to the plan before you choose any gra
 - **kind**: what the viewer sees:
   - `talk`: just the speaker (a breather; it makes the next visual hit harder);
   - `type`: a big word or headline (words behind the speaker, a title, a poster moment);
-  - `explain`: a picture that makes the point land in one second with the sound off: a scene with a number, a list,
-    a chart, an app screen, a before and after.
+  - `explain`: a picture that makes the point land in one second with the sound off: a floating card (a number, a
+    checklist, a chat, a notification, a chart, a price), a scene, B-roll, a before and after.
 - **sound**: only for the moments that carry the story: a riser into a reveal, an impact on the biggest line, silence
   before a punchline. Everyday sounds are automatic.
 
@@ -34,23 +34,81 @@ Then read the beats as a whole:
 - The first second is already interesting: open on a scene or a hook title, not a plain wide shot.
 
 After a preview, run `python davnai.py pace "<preview.mp4>"`. It counts visual changes a second and the longest still
-stretch. If the longest still stretch is over 4 seconds or there are fewer than about 0.3 changes a second, add beats
-before showing the person. (Graphics that move inside a scene count less than cuts and layout changes, so look at stills
+stretch. Aim for about 0.5 changes a second or more and no still stretch over about 6 seconds; if it's under, add beats
+before showing the person. (A plain captioned talking head measures about 0.1 to 0.3.) (Graphics that move inside a scene count less than cuts and layout changes, so look at stills
 of the busiest beats too.)
 
 ## 3. The tools for each kind
 
-- **Scenes** (`"type": "scene"` in `motion`): the speaker's video moves into a **card**, a small **window** or the lower
-  half (**split**) over a designed background (`grid`, `gradient`, `dark`, `light`, `dots`, a colour or a picture),
-  with a headline, a list or a counting number. This is the main tool for `explain` beats and for contrast. Two scenes
-  in a row should use different layouts or backgrounds.
+The speaker always stays in their own room: never cut them out onto a new background (the edges never look clean
+enough). The design moves around them instead.
+
+- **Floating cards** (`"type": "card"` in `motion`): the main tool for `explain` beats. A card shows the thing being
+  said, over the video, off the face: it springs in, drifts gently while it's on, and leaves as the next one arrives.
+  Pick the kind that makes the point land in one second with the sound off:
+
+  | said | card `kind` |
+  |---|---|
+  | a number, an amount, a result | `stat` (counts up; `chip` for a small badge like "+8% a year") |
+  | an item in a ranking or countdown | `rank` (`number`, `name`; `"of": 10` adds a bar that fills as the list goes on) |
+  | things to consider, requirements, "you need..." | `checklist` (ticks one by one) |
+  | how to do it, in order | `steps` |
+  | something someone said or asked; a reaction | `chat` (bubbles in turn) or `comment` |
+  | an event: a payment, a bill, a reminder, a message | `notification` (slides down from the top) |
+  | amounts side by side | `bars` (grow; only real numbers) |
+  | this vs that, good vs bad | `compare` (✓ and ✕) |
+  | what something costs | `price` (a swinging tag) |
+  | "people search for...", a question | `search` (types itself) |
+  | a goal, a share, how far along | `progress` |
+  | follow, subscribe, the ask | `follow` (the button gets tapped) |
+
+  Each theme dresses cards its own way (paper and serif numbers for editorial, glowing dark glass for neon, thick
+  outlines for playful, a code window for tech...). Vary the kind and the side (`"align": "left" | "right"`) between
+  neighbouring cards; `"size": 0.75` for a smaller one.
+- **Scenes** (`"type": "scene"`): the design takes over the frame and the speaker's whole video becomes part of it: a
+  **card**, a small **window**, the lower half (**split**), a tilted photo (**tilt**) or a round frame on the face
+  (**circle**, **bubble**), over a designed background, with a headline, a list or a counting number. Use them for the
+  big moments (the hook, a turn, the payoff), not every beat.
+- **The speaker small or gone**: the design decides how big the speaker is. When the picture matters more than the
+  face (a product, a place, a result, an app), shrink them (`window`, `bubble`) or cut away to full-screen B-roll for a
+  moment. When the face matters (an emotion, a joke, a promise), give it the whole frame.
 - **Zooms**: a punch (`"style": "punch"`) on stressed words and turns; a slow push (`"smooth"`) under a build-up. Vary
   the sizes (1.08 to 1.25).
-- **Type**: words behind the speaker (`behind`, `"slice": true` on the beat), poster moments, titles.
-- **Studio effects**: orbiting pictures, glass widgets, comment box, checklist, tier list and more.
-- **Graphics**: counters, charts, lists, lower thirds, end screens.
+- **Type**: titles and poster moments. Words behind the speaker only when the words sit well clear of the head.
+- **Studio effects**: orbiting pictures, glass widgets, tier list and more.
+- **B-roll** (`"broll"`): when the person names something people can see (a place, a product, a car, an app, a
+  result), cut to it: their own clips and photos first, then free stock (`reference/stock.md`). `"mode": "full"` for a
+  cutaway (keep it under 2 seconds so we come back to the speaker), `"pip"` for a picture-in-picture beside them,
+  `"sticker"` for a small picture or logo they own. Never use another company's logo as decoration; a brand name as text
+  is fine.
+- **Lists and countdowns**: one card per item on its own line (`rank` with `"of"`), moving between left, right and
+  centre, and the biggest card for the last item.
 
-One theme per video: every scene, title and caption comes from it. Don't mix styles in one frame.
+One theme per video: every card, scene, title and caption comes from it. Don't mix styles in one frame.
+
+## 3b. Make each video look like itself
+
+Two videos must not look like the same template with different colours. The theme dresses the cards and draws scenes
+its own way, and has its own favourite scene layouts:
+
+| theme | feel | scene layouts it's made for |
+|---|---|---|
+| editorial | a magazine: paper, serif headlines with an italic word, page numbers, photos in white borders | tilt, circle, card |
+| neon | a dark club: glowing type and outlines, light streaks, flicker | bubble, window, tilt |
+| playful | stickers: candy colours, outlines, bouncing | tilt, bubble, card |
+| news | a broadcast: hard wipes, red bars, a ticker | split, window, card |
+| tech | a developer's screen: app windows, mono type, typed words | window, split, card |
+| retro | the 80s: sunset stripes, slides | tilt, card, circle |
+| luxury | black and gold: thin lines, wide tracking, slow | card, circle |
+| handwritten | a notebook: marker type, scribbled arrows | tilt, card, bubble |
+| podcast | a studio: round frames, sound bars | circle, bubble, split |
+| clean, minimal, bold | friendly / quiet / loud | card, window, split |
+
+Run `python davnai.py style` first: it lists the themes and layouts of the person's last videos. Pick a different theme
+and a different mix unless they've chosen a fixed theme.
+
+Before showing anything, look at a still of every card and scene at full size: no word cut off, nothing on the face,
+nothing under the top 12% or bottom 23% of a tall frame (the apps draw there).
 
 ## 4. Captions
 
@@ -60,7 +118,7 @@ speaker, they drop to the bottom of the frame, clear of the scene's headline. Hi
 
 ## 5. Sound
 
-- Every punch zoom and effect gets a whoosh or hit automatically, thinned so sounds never crowd; scenes whoosh in.
+- Every punch zoom and effect gets a whoosh or hit automatically, thinned so sounds never crowd; scenes whoosh in and cards pop in.
   Override one with `"sound": "<name>"` or turn it off with `"sound": false`.
 - Music sits under the voice and dips while they speak (`"music"`; from Davnai's library or their own file). It fades
   in and out by itself. Pick its mood from the topic and tell the person which track you chose.
@@ -77,12 +135,12 @@ the reference's before you show the person.
 
 | beat | said | job | kind | on screen |
 |---|---|---|---|---|
-| 1 | "If you understand compounding..." | hook | type | poster title "TFSA vs taxable", slow push |
+| 1 | "If you understand compounding..." | hook | explain | window scene: "Tax-free compounding", slow push |
 | 2 | "Let me show you why." | turn | talk | punch zoom |
-| 3 | "$7,000 a year at 8% for 30 years" | setup | explain | window scene on grid: the three numbers |
-| 4 | "two Canadians..." | setup | explain | split scene: "TFSA" vs "Taxable" |
-| 5 | "about $800,000" | proof | explain | card scene, counter to $800,000, impact |
-| 6 | "That's incredible." | payoff | type | word behind the speaker |
-| 7 | "...pay capital gains tax" | contrast | explain | dark window scene: "$120K–$200K in tax" |
-| 8 | "max out your registered accounts" | payoff | explain | checklist scene |
-| 9 | "Follow for more" | ask | type | end card with their handle |
+| 3 | "$7,000 a year at 8% for 30 years" | setup | explain | `stat` card counting to $7,000, chip "8% a year · 30 years" |
+| 4 | "two Canadians..." | setup | explain | `compare` card: "TFSA" vs "Non-registered" |
+| 5 | "about $800,000" | proof | explain | `stat` card counting to $800,000 on the right, impact |
+| 6 | "That's incredible." | payoff | talk | punch zoom, full face |
+| 7 | "...pay capital gains tax" | contrast | explain | `notification`: "Tax bill: $120,000-$200,000" |
+| 8 | "max out your registered accounts" | payoff | explain | `checklist` card: TFSA, RRSP |
+| 9 | "Follow for more" | ask | explain | `follow` card, the button gets tapped |

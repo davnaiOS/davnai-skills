@@ -17,7 +17,8 @@ Add `"motion": [ ... ]` to an output. Each graphic has a `type` and either `"lin
 | `chapter` | `number`, `text`, `seconds` (default 2.2) | Full-screen chapter card that wipes in and out. |
 | `end_screen` | `text`, `handle`, `button` | Logo, text, handle and a pulsing button (`"at": "end"`). |
 | `feed` | `caption`, `likes`, `handle` (Brand Kit handle by default) | Your video plays inside a social post that scrolls up a phone feed into place, gets a like, then zooms back to full screen. 3 to 5 seconds works best. |
-| `scene` | `layout` (`card`, `window`, `split`, `full`), `background` (`grid`, `gradient`, `dark`, `light`, `dots`, a colour code, or a picture file), `kicker`, `title`, `highlight` (words in the accent), `items` (a list), `number` (`{ "to": 800000, "prefix": "$", "label": "after 30 years" }`), `sub` | The speaker's video moves into a card, a small window or the lower half over the background, the text animates in above it, then the video goes back to full screen. Captions drop to the bottom of the frame while the scene is on. 1.5 to 5 seconds. Neighbouring scenes should differ in layout or background. |
+| `scene` | `layout` (`card`, `window`, `split`, `tilt`: the whole video in a frame; `circle`, `bubble`: the face in a round frame; `full`). The speaker is never cut out onto a new background, `background` (`grid`, `gradient`, `dark`, `light`, `dots`, a colour code, or a picture file), `kicker`, `title`, `highlight` (words in the accent), `items` (a list), `number` (`{ "to": 800000, "prefix": "$", "label": "after 30 years" }`), `sub` | Drawn in the theme's own style (see `reference/visual-plan.md` for each theme's layouts). The text animates in, then the video goes back to full screen. Captions drop to the bottom of the frame while the scene is on. 1.5 to 5 seconds. Neighbouring scenes should differ in layout or background. |
+| `card` | `kind` and its fields (below), `align` (`left`, `right`, centre by default), `size` (0.6 to 1.2), `position` | A floating card that shows what's being said, over the video and off the face: it springs in, drifts gently, and leaves as the next card arrives. Drawn in the theme's own style. |
 | `glass` | `title`, `text`, `items`, `icon` | A frosted-glass card (the video shows through, blurred) with a light sheen. Kept off the face and the captions. |
 | `carousel` | `images` (3 or more), `turns` (default 0.5) | Pictures on a slowly turning 3D ring over the video. |
 | `flythrough` | `chapters`: `[{ "text": "The setup", "line": 4 }, ...]`, `title` (default "Coming up") | A "coming up" opener: a card per chapter (a still from that line and its title) flies past in 3D. Use `"at": "start"`; it lasts about 1 s per chapter. Great for long videos. |
@@ -51,6 +52,28 @@ registerDavnai(function (tl, root, start, duration, BRAND) {
 ```
 
 Then: `{ "type": "custom", "html": "motion/burst.html", "lines": [12, 12] }`.
+
+## Floating cards (`card`)
+
+One card at a time, on the line where the thing is said. Fields by `kind`:
+
+| kind | fields | example |
+|---|---|---|
+| `stat` | `value`, `prefix`, `suffix`, `decimals`, `label`, `chip`, `title` | `{ "type": "card", "kind": "stat", "value": 7000, "prefix": "$", "label": "every year", "chip": "+8% a year", "lines": [5, 5] }` |
+| `rank` | `number`, `name`, `sub`, `of` (the list's length: a bar fills as it goes) | `{ "type": "card", "kind": "rank", "number": 10, "of": 10, "name": "Subaru", "lines": [5, 5], "align": "left", "size": 0.75 }` |
+| `checklist` | `title`, `items` (up to 6) | `{ "type": "card", "kind": "checklist", "title": "Before you buy", "items": ["Price", "Insurance", "Maintenance"], "lines": [1, 2] }` |
+| `steps` | `title`, `items` | numbered, in order |
+| `chat` | `name`, `messages`: `[{ "from": "them", "text": "..." }, { "from": "me", "text": "..." }]` | bubbles appear in turn |
+| `comment` | `name`, `text`, `likes` | a viewer's comment; the heart fills |
+| `notification` | `app`, `icon`, `title`, `text`, `time` | slides down from the top |
+| `bars` | `title`, `bars`: `[{ "label": "...", "value": 1500, "text": "$1.5K", "highlight": true }]`, `prefix`, `suffix` | real numbers only |
+| `compare` | `title`, `left` / `right`: `{ "label", "value", "note", "good": true/false }` | VS between them, ✓ and ✕ |
+| `price` | `item`, `price`, `note` | a tag that swings in |
+| `search` | `text`, `results` (grey result lines, default 2) | the words type themselves |
+| `progress` | `label`, `value`, `of` (default 100), `suffix` | a bar fills, the number counts |
+| `follow` | `name`, `text`, `button`, `done` | the button gets tapped and turns to "Following ✓" |
+
+Cards pop in with a sound (`"sound": false` to turn it off). Never invent numbers: a card shows what the person says.
 
 ## Catalog scenes (`block`)
 
