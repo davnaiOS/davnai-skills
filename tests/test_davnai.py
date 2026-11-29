@@ -150,6 +150,16 @@ def test_render_preview_versions_and_final(tmp_path, monkeypatch):
     (folder / "transcript.json").write_text(json.dumps({"stamp": {"size": st.st_size, "mtime": int(st.st_mtime)}, "seconds": 12, "lines": davnai.split_lines(fake_words())}))
     plan = folder / "plan.json"
     plan.write_text(json.dumps({"source": "../talk.mp4", "outputs": [{"name": "s1", "aspect": "9:16", "keep": [[3, 4], [1, 2]], "tighten": True, "captions": True, "transition": "flash", "auto_zoom": True, "hook_text": "Hi", "progress_bar": True, "end_card": "Bye"}]}))
+    assert davnai.main(["render", str(plan)]) == 1  # a Short needs its beats decided first
+    assert davnai.main(["direction", str(plan), "--start"]) == 0
+    beats = json.loads((folder / "s1.beats.json").read_text())
+    assert beats["beats"] and all(b["graphic"] == "" for b in beats["beats"])
+    assert davnai.main(["render", str(plan)]) == 1  # still undecided
+    for k, b in enumerate(beats["beats"]):
+        b.update(job="hook" if k == 0 else "proof", kind="type" if k % 2 == 0 else "explain", graphic="card: a checklist of the steps",
+                 broll="none: the speaker is the proof", camera="punch on the first word", sound="pop as the card lands", captions="on")
+    (folder / "s1.beats.json").write_text(json.dumps(beats))
+    assert davnai.main(["direction", str(plan)]) == 0
     assert davnai.main(["render", str(plan)]) == 0
     assert davnai.main(["render", str(plan)]) == 0  # nothing changed: kept, not made again
     assert not (folder / "s1_v2_preview.mp4").exists()
@@ -692,3 +702,98 @@ def test_every_card_kind_draws_in_every_theme():
             assert not re.search(r"from\([^)]*autoAlpha:0\.\d", js)  # from() with a partial autoAlpha doesn't seek right in HyperFrames
     with pytest.raises(davnai.Problem):
         davnai.motion_item(0, {"type": "card", "kind": "nope"}, 0, 2, 540, 960, davnai.brand_look({}), Path("."), Path("/tmp"))
+
+
+# ---------------------------------------------------------------- 3.0: workspace and direction
+
+
+def test_studio_folders_and_projects(tmp_path, monkeypatch):
+    monkeypatch.setattr(davnai, "STYLE_FILE", tmp_path / "style.json")
+    rec = tmp_path / "anywhere" / "talk.mp4"
+    rec.parent.mkdir()
+    rec.write_bytes(b"x")
+    folder = davnai.workdir(rec)
+    studio = davnai.STUDIO_DIR
+    assert folder == studio / "Projects" / "talk.mp4.davnai"
+    for sub in davnai.STUDIO_FOLDERS:
+        assert (studio / sub).is_dir(), sub
+    assert (studio / "README.txt").exists() and (studio / "My Style" / "Learnings.md").exists()
+    assert json.loads((folder / "source.json").read_text())["source"] == str(rec.resolve())
+    assert davnai.workdir(rec) == folder  # the same video keeps its project
+    other = tmp_path / "elsewhere" / "talk.mp4"
+    other.parent.mkdir()
+    other.write_bytes(b"y")
+    assert davnai.workdir(other).name == "talk.mp4 (2).davnai"  # same name, different video
+    # Plans in the project still find the video and files beside it by their short names.
+    (rec.parent / "car.jpg").write_bytes(b"j")
+    assert davnai.in_plan(folder, "talk.mp4") == rec.resolve()
+    assert davnai.in_plan(folder, "car.jpg") == (rec.parent / "car.jpg").resolve()
+    # An older folder next to the video keeps being used.
+    old = tmp_path / "old" / "clip.mp4"
+    old.parent.mkdir()
+    old.write_bytes(b"z")
+    (old.parent / "clip.mp4.davnai").mkdir()
+    assert davnai.workdir(old) == old.parent / "clip.mp4.davnai"
+
+
+def _lines(n=6):
+    return davnai.split_lines(fake_words(n * 4, pause_at=99))
+
+
+def _beat(lines, job="proof", kind="explain", **kw):
+    base = {"lines": lines, "job": job, "kind": kind, "graphic": "card: the steps", "broll": "none: the face carries it",
+            "camera": "punch on the key word", "sound": "pop on landing", "captions": "on"}
+    return {**base, **kw}
+
+
+def test_direction_needs_every_decision_with_a_reason():
+    lines = _lines()
+    ids = [ln["id"] for ln in lines]
+    good = [_beat([i, i], job="hook" if i == 1 else "proof", kind=("type", "explain")[i % 2]) for i in ids]
+    errors, warnings, summary = davnai.check_direction(good, lines, ids)
+    assert errors == [] and summary["beats"] == len(ids)
+    bare = [_beat([1, 1], broll="none"), _beat([2, 2], sound=""), _beat([3, 3], job="intro")]
+    errors, _, _ = davnai.check_direction(bare, lines, ids)
+    assert any("Beat 1" in e and "broll" in e for e in errors) and any("Beat 2" in e and "sound" in e for e in errors)
+    assert any("Beat 3" in e and "job" in e for e in errors)
+    errors, _, _ = davnai.check_direction([_beat([1, 99])], lines, ids)
+    assert errors and "isn't in the transcript" in errors[0]
+    errors, _, _ = davnai.check_direction([_beat([1, 1], graphic="none: talk", broll="none: talk")], lines, ids)
+    assert any("needs a graphic or B-roll" in e for e in errors)
+
+
+def test_direction_warns_on_sameness_missing_lines_and_invented_numbers():
+    lines = _lines()
+    ids = [ln["id"] for ln in lines]
+    same = [_beat([i, i], kind="talk", graphic="none: breather", broll="none: breather") for i in ids[:3]]
+    _, warnings, _ = davnai.check_direction(same, lines, ids)
+    text = " ".join(warnings)
+    assert "all \"talk\"" in text and "Lines with no beat" in text and "a quarter" in text and "Beat 1 is plain talk" in text
+    _, warnings, _ = davnai.check_direction([_beat([1, 1], graphic="stat card: 87% saved")], lines, [1])
+    assert any("87" in w for w in warnings)
+
+
+def test_start_beats_covers_every_kept_line_once():
+    lines = _lines()
+    ids = [ln["id"] for ln in lines]
+    beats = davnai.start_beats(lines, ids)
+    flat = [n for b in beats for n in range(b["lines"][0], b["lines"][1] + 1)]
+    assert flat == ids
+    assert all(set(davnai.BEAT_DECISIONS) <= set(b) for b in beats)
+
+
+@pytest.mark.skipif(not FFMPEG, reason="needs ffmpeg")
+def test_storyboard_shows_beat_decisions_and_a_notes_box(tmp_path, capsys):
+    video = tmp_path / "talk.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "12", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(video)], check=True)
+    folder = davnai.workdir(video)
+    st = video.stat()
+    (folder / "transcript.json").write_text(json.dumps({"stamp": {"size": st.st_size, "mtime": int(st.st_mtime)}, "seconds": 12, "lines": davnai.split_lines(fake_words())}))
+    plan = folder / "plan.json"
+    plan.write_text(json.dumps({"source": "talk.mp4", "outputs": [{"name": "s1", "keep": [[1, 2]]}]}))
+    (folder / "s1.beats.json").write_text(json.dumps({"beats": [_beat([1, 1], job="hook", kind="type", recipe="phrase-catch"), _beat([2, 2])]}))
+    assert davnai.main(["storyboard", str(plan)]) == 0
+    out = capsys.readouterr().out
+    assert "Beat 1. lines 1-1" in out and "recipe: phrase-catch" in out and "camera: punch on the key word" in out
+    page = (folder / "plan_storyboard.html").read_text()
+    assert "<textarea" in page and "Copy my notes" in page and "data:image/jpeg" in page

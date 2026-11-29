@@ -2,6 +2,8 @@
 
 Animated graphics drawn in the person's Brand Kit (colours, caption font, logo), placed by transcript lines. They're made with [HyperFrames](https://github.com/heygen-com/hyperframes) (open source, Apache 2.0) on this computer: `python davnai.py setup --motion` once. Only the moments with graphics are rendered by HyperFrames, so long videos stay quick.
 
+Which graphic suits which line is in `recipes.md`; how every graphic moves (land on the word, act, hold, hand off) is in `motion-language.md`. Decide the beats first (`visual-plan.md`).
+
 Add `"motion": [ ... ]` to an output. Each graphic has a `type` and either `"lines": [first, last]` (shown while those lines are spoken), `"at": "start"` or `"at": "end"` with `"seconds"`. Optional: `"position"` (top, upper, middle, lower, bottom; corners for callouts), `"hold"` (seconds it stays after the lines, default 0.3).
 
 | type | fields | what it does |

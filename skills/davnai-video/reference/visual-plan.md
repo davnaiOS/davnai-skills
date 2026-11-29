@@ -4,20 +4,32 @@ Read this before planning any talking-head Short, Reel or TikTok. A clean cut wi
 scroll away from a video where nothing changes. The plan below is what separates a designed reel from footage with
 words on it.
 
-## 1. Beats before pieces
+## 1. Beats before pieces: decide every beat
 
 Read the transcript once and split it into **beats**: one phrase each, 1 to 4 seconds (a long sentence is two or three
-beats). Write the beats in `beats.md` next to the plan before you choose any graphic. For each beat:
+beats). `python davnai.py direction "<plan.json>" --start` writes a first split in `<output name>.beats.json` next to
+the plan; adjust it, then decide every beat before you choose pieces:
 
-- **said**: the line numbers and words.
-- **job**: hook, setup, proof, contrast, turn, payoff or ask. A beat with no job gets cut or merged.
+```json
+{ "lines": [3, 3], "job": "setup", "kind": "explain", "recipe": "number-count",
+  "graphic": "stat card counting to $7,000, chip '8% a year'", "broll": "none: the card carries it",
+  "camera": "slow push from line 2", "sound": "pop on the landing", "captions": "on, '7,000' in the accent" }
+```
+
+- **job**: hook, setup, proof, contrast, turn, payoff, ask or breather. A beat with no job gets cut or merged.
 - **kind**: what the viewer sees:
   - `talk`: just the speaker (a breather; it makes the next visual hit harder);
-  - `type`: a big word or headline (words behind the speaker, a title, a poster moment);
-  - `explain`: a picture that makes the point land in one second with the sound off: a floating card (a number, a
-    checklist, a chat, a notification, a chart, a price), a scene, B-roll, a before and after.
-- **sound**: only for the moments that carry the story: a riser into a reveal, an impact on the biggest line, silence
-  before a punchline. Everyday sounds are automatic.
+  - `type`: a big word or headline (a title, a poster moment);
+  - `explain`: a picture that makes the point land in one second with the sound off: a floating card, a scene, B-roll,
+    a before and after.
+- **recipe**: how the moment is built (`recipes.md`), or your own, described in `graphic`.
+- **graphic, broll, camera, sound, captions**: a decision each. "none", "hold" or "quiet" is a real decision when it
+  says why ("none: the face carries this line"). Sound only for the moments that carry the story: a riser into a
+  reveal, an impact on the biggest line, silence before a punchline.
+
+`python davnai.py direction "<plan.json>"` checks it: every beat decided, every kept line in a beat, no number on
+screen that isn't said, and the variety rules below. Short-form outputs don't render until it passes (a simple cut the
+person described can say `"direction": "skip"`). Then put the pieces in the plan to match the beats.
 
 Then read the beats as a whole:
 

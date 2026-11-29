@@ -3,11 +3,13 @@
 
 Commands (python davnai.py <command> --help for details):
   check                     what's installed and what's missing
+  workspace                 the person's Davnai Studio folder (Recordings, Projects, My Assets, My Style, References)
   brand <brand_url>         save the Brand Kit from Davnai (get_brand_files) in ~/.davnai/brand
   transcribe <video>        numbered transcript lines (reused on the second run)
   frame <video> --line N    one still from the middle of line N (to check framing)
   themes                    the built-in themes (12)
-  storyboard <plan.json>    the scenes to approve before rendering (and a picture page)
+  direction <plan.json>     check every beat is decided (graphic, B-roll, camera, sound, captions); --start splits it
+  storyboard <plan.json>    the beats to approve before rendering (a picture page with a note box per beat)
   qc <video>                quality checks (also run after every render)
   review <plan.json>        a review page: the person marks moments and notes; you get them as line numbers
   style [--set k=v]         the person's lasting preferences (used for every video)
@@ -20,7 +22,8 @@ Commands (python davnai.py <command> --help for details):
   upload <file> <ticket>    send the final to Davnai (ticket from upload_from_computer)
 
 Needs Python 3.9+ and ffmpeg. Transcripts need `pip install faster-whisper`; brand fonts work best with
-`pip install fonttools brotli`. Originals are never changed: everything is written to "<video>.davnai".
+`pip install fonttools brotli`. Originals are never changed: everything is written to the video's project folder,
+Davnai Studio/Projects/<video>.davnai (or an older "<video>.davnai" folder next to it).
 """
 from __future__ import annotations
 
@@ -41,9 +44,22 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "2.2.0"
+VERSION = "3.0.0"
 UA = f"davnai-skill/{VERSION}"
 BRAND_DIR = Path(os.environ.get("DAVNAI_HOME", Path.home() / ".davnai")) / "brand"
+# The person's own folder for everything video (3.0): recordings in, projects (plans, storyboards, versions, finals),
+# their assets, their style and the reels they like. Made by itself; nothing for the person to set up.
+STUDIO_DIR = Path(os.environ.get("DAVNAI_STUDIO", Path.home() / "Davnai Studio"))
+STUDIO_FOLDERS = ("Recordings", "Projects", "My Assets/B-roll", "My Assets/Pictures", "My Assets/Logos", "My Assets/Music",
+                  "My Assets/Sounds", "My Style", "References")
+STUDIO_README = """Davnai Studio: your editing folder (made by the Davnai skill; you never need to organise it by hand).
+
+Recordings   Put the videos you want edited here (or anywhere: tell your AI where they are). They are never changed.
+Projects     One folder per video: the plan, the storyboard, every version (v1, v2...) and the final.
+My Assets    Your own B-roll, pictures, logos, music and sound effects. Your AI uses these first.
+My Style     What you like, learned from your edits (Learnings.md). Edit it any time.
+References   Reels or videos whose style you like. Your AI studies them before planning.
+"""
 PAUSE = 0.6  # pauses longer than this are shortened by "tighten"
 KEEP_GAP = 0.15  # what's left either side of a shortened pause
 SIZES = {"9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350), "16:9": (1920, 1080)}
@@ -53,6 +69,7 @@ DEFAULT_STYLE = {  # Davnai's default caption look when no Brand Kit has been sa
 }
 DEFAULT_MARGINS = {"tall": {"top": 0.14, "bottom": 0.34}, "wide": {"top": 0.08, "bottom": 0.08}}
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 
 
 class Problem(Exception):
@@ -133,10 +150,66 @@ def sdr_filter(hdr: bool) -> str:
     return TO_SDR if _zscale else ""
 
 
+def ensure_studio() -> Path:
+    """Davnai Studio and its folders (made once, kept as they are after that)."""
+    for sub in STUDIO_FOLDERS:
+        (STUDIO_DIR / sub).mkdir(parents=True, exist_ok=True)
+    readme = STUDIO_DIR / "README.txt"
+    if not readme.exists():
+        readme.write_text(STUDIO_README, encoding="utf-8")
+    learn = STUDIO_DIR / "My Style" / "Learnings.md"
+    if not learn.exists():
+        learn.write_text("# What I like in my edits\n\nYour AI adds a line here when you approve a final or say something you always want.\n"
+                         "Change or delete anything.\n\n", encoding="utf-8")
+    return STUDIO_DIR
+
+
 def workdir(source: Path) -> Path:
-    folder = source.with_name(source.name + ".davnai")
-    folder.mkdir(exist_ok=True)
+    """The video's project folder. An older "<video>.davnai" folder next to the video keeps being used; otherwise it is
+    Davnai Studio/Projects/<video name>.davnai (a number is added when two different videos share a name). It remembers
+    where the video is (source.json), so plans can name the video and nearby files by their short names."""
+    source = source.resolve()
+    beside = source.with_name(source.name + ".davnai")
+    if beside.is_dir() or (load_style().get("preferences") or {}).get("projects_next_to_video"):
+        beside.mkdir(exist_ok=True)
+        return beside
+    projects = ensure_studio() / "Projects"
+    n = 1
+    while True:
+        folder = projects / (source.name + (".davnai" if n == 1 else f" ({n}).davnai"))
+        known = folder / "source.json"
+        if not folder.exists() or not known.exists():
+            break
+        try:
+            if Path(json.loads(known.read_text(encoding="utf-8")).get("source", "")) == source:
+                break
+        except (json.JSONDecodeError, OSError):
+            break
+        n += 1
+    folder.mkdir(parents=True, exist_ok=True)
+    known = folder / "source.json"
+    if not known.exists():
+        known.write_text(json.dumps({"source": str(source)}, ensure_ascii=False), encoding="utf-8")
     return folder
+
+
+def in_plan(plan_dir: Path, p: str | Path) -> Path:
+    """A path written in a plan: as written when absolute; else next to the plan, then next to the original video (a
+    project in Davnai Studio still finds "talk.mp4" or "broll/car.mp4" beside the recording)."""
+    q = Path(str(p)).expanduser()
+    if q.is_absolute():
+        return q
+    here = (plan_dir / q).resolve()
+    if here.exists():
+        return here
+    try:
+        original = Path(json.loads((plan_dir / "source.json").read_text(encoding="utf-8"))["source"])
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, OSError):
+        return here
+    beside = (original.parent / q).resolve()
+    if beside.exists() or q.name == original.name:
+        return beside if beside.exists() else original
+    return here
 
 
 def http(url: str, method: str = "GET", data: bytes | None = None, headers: dict | None = None, timeout: int = 120) -> tuple[int, dict, bytes]:
@@ -1199,8 +1272,7 @@ def render_output(plan_dir: Path, cfg: dict, plan: dict, brand: dict, final: boo
         return len(inputs) - 1
 
     def resolve(p: str) -> Path:
-        q = Path(str(p)).expanduser()
-        return q if q.is_absolute() else (plan_dir / q).resolve()
+        return in_plan(plan_dir, p)
 
     def sound(p: str) -> Path:
         """A sound file of theirs, or a built-in one by name (whoosh, swoosh, pop, click, ding, impact, riser, glitch)."""
@@ -3695,9 +3767,17 @@ def cmd_style(args) -> None:
     if args.note:
         style["notes"] = (style.get("notes") or [])[-49:] + [f"{time.strftime('%Y-%m-%d')}: {args.note}"]
         changed = True
+        # The person can read and edit what was learned in their own folder (Davnai Studio/My Style/Learnings.md).
+        learn = ensure_studio() / "My Style" / "Learnings.md"
+        with learn.open("a", encoding="utf-8") as f:
+            f.write(f"- {time.strftime('%Y-%m-%d')}: {args.note}\n")
     if changed:
         save_style(style)
     prefs = style.get("preferences") or {}
+    learn = STUDIO_DIR / "My Style" / "Learnings.md"
+    learned = [x for x in learn.read_text(encoding="utf-8").splitlines() if x.lstrip().startswith(("-", "*"))][-20:] if learn.exists() else []
+    if learned:
+        say(f"Their own notes ({learn}; they may have edited it, and it wins over anything older):", *(f"  {x.strip()}" for x in learned))
     say("Their style (used for every video unless the plan says otherwise):",
         *(f"  {k}: {json.dumps(v)}" for k, v in prefs.items()) or ["  (nothing saved yet)"],
         *(["What they've said before:"] + [f"  - {n}" for n in (style.get("notes") or [])[-12:]] if style.get("notes") else []),
@@ -3715,8 +3795,7 @@ def output_digest(cfg: dict, plan: dict, plan_dir: Path, final: bool) -> str:
     parts.append(json.dumps(load_style().get("preferences") or {}, sort_keys=True))
     for value in json.dumps(cfg).split('"'):
         if re.search(r"\.(mp4|mov|mkv|webm|mp3|wav|m4a|png|jpe?g|webp|html)$", value, re.I):
-            p = Path(value).expanduser()
-            p = p if p.is_absolute() else (plan_dir / p)
+            p = in_plan(plan_dir, value)
             parts.append(f"{value}:{p.stat().st_mtime if p.exists() else '-'}")
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
@@ -3824,7 +3903,7 @@ def cmd_review(args) -> None:
     cfg = outputs[0]
     name = re.sub(r"[^\w\-]", "_", cfg.get("name") or "video")
     anchor = Path(cfg.get("voice") or cfg.get("source") or plan.get("source") or plan_path.name)
-    anchor = anchor if anchor.is_absolute() else (plan_path.parent / anchor)
+    anchor = in_plan(plan_path.parent, anchor)
     folder = plan_path.parent if plan_path.parent.name.endswith(".davnai") else workdir(anchor.resolve())
     version = args.version or max(1, next_version(folder, name) - 1)
     video = folder / f"{name}_v{version}_preview.mp4"
@@ -3934,8 +4013,7 @@ def cmd_match(args) -> None:
 def scene_list(cfg: dict, plan: dict, plan_dir: Path) -> tuple[list[dict], float]:
     """The output's scenes (keep parts, or faceless scenes) with what's said and what happens on screen."""
     def resolve(p: str) -> Path:
-        q = Path(str(p)).expanduser()
-        return q if q.is_absolute() else (plan_dir / q).resolve()
+        return in_plan(plan_dir, p)
 
     def happens(first: int, last: int) -> list[str]:
         notes = []
@@ -3995,6 +4073,172 @@ def scene_list(cfg: dict, plan: dict, plan_dir: Path) -> tuple[list[dict], float
     return scenes, timeline.duration
 
 
+# ---------------------------------------------------------------- direction (3.0)
+# Before the storyboard, every beat gets a decision for each of these, written in "<name>.beats.json" next to the plan.
+# "none", "hold" or "quiet" is a real decision when it says why ("none: the face carries this line").
+
+BEAT_JOBS = ("hook", "setup", "proof", "contrast", "turn", "payoff", "ask", "breather")
+BEAT_KINDS = ("talk", "type", "explain")
+BEAT_DECISIONS = ("graphic", "broll", "camera", "sound", "captions")
+BARE = {"", "none", "hold", "quiet", "no", "off", "n/a", "-", "tbd", "todo", "?"}
+NUMBER_WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+                "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "hundred": 100, "thousand": 1000}
+
+
+def beats_path(plan_path: Path, name: str) -> Path:
+    safe = re.sub(r"[^\w\-]", "_", name or "video")
+    return plan_path.parent / (safe + ".beats.json")
+
+
+def output_lines(cfg: dict, plan: dict, plan_dir: Path) -> tuple[list[dict], list[int]]:
+    """The transcript lines an output uses, in the order they play (faceless: the voice-over's scenes)."""
+    if cfg.get("scenes"):
+        lines = load_transcript(in_plan(plan_dir, cfg.get("voice") or ""))["lines"]
+        ids = []
+        for sc in cfg["scenes"]:
+            a, b = int(sc["lines"][0]), int(sc["lines"][1])
+            ids += [n for n in range(a, b + 1) if n not in ids]
+        return lines, ids
+    source = in_plan(plan_dir, cfg.get("source") or plan.get("source") or "")
+    lines = load_transcript(source)["lines"]
+    seconds = max((ln["end"] for ln in lines), default=0.0) + 1.0
+    ids: list[int] = []
+    for item in cfg.get("keep") or []:
+        spans = keep_spans(lines, [item], seconds)
+        for ln in lines:
+            for w in ln["words"]:
+                if ln["id"] not in ids and any(a <= (w[1] + w[2]) / 2 <= b for a, b in spans):
+                    ids.append(ln["id"])
+    return lines, ids
+
+
+def _numbers(text: str) -> set[str]:
+    found = set(re.findall(r"\d+(?:[.,]\d+)?", text))
+    for word, n in NUMBER_WORDS.items():
+        if re.search(rf"\b{word}\b", text, re.I):
+            found.add(str(n))
+    return {x.replace(",", "") for x in found}
+
+
+def check_direction(beats: list[dict], lines: list[dict], used: list[int]) -> tuple[list[str], list[str], dict]:
+    """Problems that must be fixed, things to look at, and a summary. Pure (tested)."""
+    errors, warnings = [], []
+    by_id = {ln["id"]: ln for ln in lines}
+    covered: list[int] = []
+    kinds: list[str] = []
+    for k, b in enumerate(beats, 1):
+        tag = f"Beat {k}"
+        rng = b.get("lines")
+        rng = [rng, rng] if isinstance(rng, int) else rng
+        if not (isinstance(rng, list) and len(rng) == 2 and all(isinstance(x, int) for x in rng) and rng[0] <= rng[1]):
+            errors.append(f"{tag}: \"lines\" must be [first, last] transcript line numbers.")
+            continue
+        missing = [n for n in range(rng[0], rng[1] + 1) if n not in by_id]
+        if missing:
+            errors.append(f"{tag}: line {missing[0]} isn't in the transcript.")
+            continue
+        covered += [n for n in range(rng[0], rng[1] + 1)]
+        said = " ".join(w[0] for n in range(rng[0], rng[1] + 1) for w in by_id[n]["words"])
+        secs = by_id[rng[1]]["end"] - by_id[rng[0]]["start"]
+        if b.get("job") not in BEAT_JOBS:
+            errors.append(f"{tag}: \"job\" is one of {', '.join(BEAT_JOBS)}.")
+        if b.get("kind") not in BEAT_KINDS:
+            errors.append(f"{tag}: \"kind\" is talk, type or explain.")
+        kinds.append(str(b.get("kind")))
+        for d in BEAT_DECISIONS:
+            v = str(b.get(d, "")).strip()
+            head = re.split(r"[:\u2014\-(]", v, maxsplit=1)[0].strip().lower()
+            if v.lower() in BARE or (head in BARE and len(v) - len(head) < 4):
+                errors.append(f"{tag}: decide \"{d}\" (\"none\", \"hold\" or \"quiet\" is fine with a reason, e.g. \"none: the face carries this line\").")
+        if b.get("kind") == "explain" and str(b.get("graphic", "")).lower().startswith("none") and str(b.get("broll", "")).lower().startswith("none"):
+            errors.append(f"{tag}: an explain beat needs a graphic or B-roll.")
+        extra = _numbers(str(b.get("graphic", ""))) - _numbers(said)
+        if extra:
+            warnings.append(f"{tag}: the graphic shows {', '.join(sorted(extra))}, which isn't said in lines {rng[0]}-{rng[1]}. Only show numbers the person says.")
+        if secs > 6.0:
+            warnings.append(f"{tag}: {secs:.1f}s is long for one beat; split it (1 to 4 seconds each).")
+    gone = [n for n in used if n not in covered]
+    if gone:
+        warnings.append(f"Lines with no beat: {', '.join(map(str, gone[:12]))}{'...' if len(gone) > 12 else ''}. Every kept line belongs to a beat.")
+    for k in range(2, len(kinds)):
+        if kinds[k] == kinds[k - 1] == kinds[k - 2] and kinds[k] in BEAT_KINDS:
+            warnings.append(f"Beats {k - 1}-{k + 1} are all \"{kinds[k]}\": change one so the picture moves on.")
+            break
+    explain = kinds.count("explain")
+    if beats and explain / len(beats) < 0.25:
+        warnings.append(f"Only {explain} of {len(beats)} beats explain the point with a picture; aim for at least a quarter.")
+    if beats and kinds and kinds[0] == "talk":
+        warnings.append("Beat 1 is plain talk: open on something that stops the scroll (a hook title, a scene, a card).")
+    return errors, warnings, {"beats": len(beats), "explain": explain, "covered": len(set(covered))}
+
+
+def start_beats(lines: list[dict], used: list[int]) -> list[dict]:
+    """A first split of the kept lines into beats of about 1 to 4 seconds, with every decision left to make."""
+    by_id = {ln["id"]: ln for ln in lines}
+    out, cur = [], []
+    for n in used:
+        cur.append(n)
+        span = by_id[cur[-1]]["end"] - by_id[cur[0]]["start"]
+        if span >= 2.5 or n == used[-1] or (by_id[n]["words"] and by_id[n]["words"][-1][0].endswith((".", "?", "!"))):
+            out.append({"lines": [cur[0], cur[-1]], "said": " ".join(w[0] for i in cur for w in by_id[i]["words"]), "job": "", "kind": "",
+                        "recipe": "", **{d: "" for d in BEAT_DECISIONS}})
+            cur = []
+    return out
+
+
+def direction_for(plan_path: Path, plan: dict, cfg: dict) -> tuple[Path, list[dict] | None, list[str], list[str], dict]:
+    path = beats_path(plan_path, cfg.get("name") or "video")
+    if not path.exists():
+        return path, None, [], [], {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise Problem(f"{path.name} isn't valid JSON: {exc}") from exc
+    beats = data.get("beats") if isinstance(data, dict) else data
+    if not isinstance(beats, list):
+        raise Problem(f"{path.name} needs a \"beats\" list.")
+    lines, used = output_lines(cfg, plan, plan_path.parent)
+    errors, warnings, summary = check_direction(beats, lines, used)
+    return path, beats, errors, warnings, summary
+
+
+def needs_direction(cfg: dict) -> bool:
+    """Short-form outputs (tall, square, 4:5) are directed beat by beat; a plain long edit isn't required to be."""
+    return cfg.get("aspect", "9:16") in ("9:16", "1:1", "4:5") and cfg.get("direction") != "skip"
+
+
+def cmd_direction(args) -> None:
+    plan_path = Path(args.plan).expanduser().resolve()
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    outputs = [o for o in plan.get("outputs", []) if not args.only or o.get("name") in args.only]
+    if not outputs:
+        raise Problem("The plan has no outputs" + (f" named {', '.join(args.only)}." if args.only else "."))
+    rows, failed = [], False
+    for cfg in outputs:
+        name = cfg.get("name") or "video"
+        path, beats, errors, warnings, summary = direction_for(plan_path, plan, cfg)
+        if beats is None:
+            if args.start:
+                lines, used = output_lines(cfg, plan, plan_path.parent)
+                path.write_text(json.dumps({"output": name, "beats": start_beats(lines, used)}, indent=1, ensure_ascii=False), encoding="utf-8")
+                rows.append(f"{name}: wrote {path} with {len(start_beats(lines, used))} beats to decide (job, kind, recipe and the five decisions each).")
+            else:
+                rows.append(f"{name}: no beats yet. Run `direction \"{plan_path}\" --start` for a first split, then decide every beat.")
+                failed = failed or needs_direction(cfg)
+            continue
+        if errors:
+            failed = True
+            rows.append(f"{name}: {len(errors)} to decide or fix:")
+            rows += [f"  ✗ {e}" for e in errors[:30]]
+        else:
+            rows.append(f"{name}: ✓ every beat decided ({summary['beats']} beats, {summary['explain']} explain the point with a picture).")
+        rows += [f"  ⚠ {w}" for w in warnings]
+    say(*rows)
+    if failed:
+        raise Problem("Not ready: decide or fix the lines above, then run direction again.")
+    say("Next: storyboard.")
+
+
 def still_b64(path: Path, at: float) -> str:
     if path.suffix.lower() in IMAGE_EXT:
         args = ["-i", str(path)]
@@ -4023,7 +4267,39 @@ def cmd_storyboard(args) -> None:
         if cfg.get("transition"):
             text.append(f"  Between scenes: {cfg['transition']}")
         cards = []
-        for sc in scenes:
+        bpath, beats, berrors, bwarnings, _ = direction_for(plan_path, plan, cfg)
+        if beats is not None:
+            lines_all, _used = output_lines(cfg, plan, plan_path.parent)
+            by_id = {ln["id"]: ln for ln in lines_all}
+            if berrors:
+                text.append(f"  ✗ {len(berrors)} beat decisions still to make (run direction): {berrors[0]}")
+            for k, b in enumerate(beats, 1):
+                rng = b.get("lines") if isinstance(b.get("lines"), list) else [b.get("lines"), b.get("lines")]
+                try:
+                    a, z = int(rng[0]), int(rng[1])
+                    first, last = by_id[a], by_id[z]
+                except (TypeError, ValueError, KeyError, IndexError):
+                    continue
+                said = " ".join(w[0] for n in range(a, z + 1) for w in by_id[n]["words"])
+                said = said if len(said) <= 140 else said[:137] + "..."
+                secs = last["end"] - first["start"]
+                sc = next((x for x in scenes if int(x["lines"].split("-")[0]) <= a <= int(x["lines"].split("-")[-1])), scenes[0] if scenes else None)
+                pic = sc["picture"] if sc else Path("")
+                at = (first["start"] + last["end"]) / 2 if (sc and not cfg.get("scenes")) else (sc["at"] if sc else 0.0)
+                decided = [(d, str(b.get(d, "")).strip()) for d in BEAT_DECISIONS]
+                head = f"{b.get('job', '?')} · {b.get('kind', '?')}" + (f" · recipe: {b['recipe']}" if b.get("recipe") else "")
+                text.append(f"  Beat {k}. lines {a}-{z} ({secs:.1f}s) {head}: \"{said}\"")
+                text += [f"      {d}: {v or '(not decided)'}" for d, v in decided]
+                img = still_b64(pic, at) if pic and Path(pic).exists() else ""
+                img_html = '<img src="data:image/jpeg;base64,' + img + '">' if img else ""
+                dl = "".join(f'<div class="d"><span>{d}</span>{esc(v) or "<i>not decided</i>"}</div>' for d, v in decided)
+                cards.append(f'<div class="card">{img_html}<div class="meta"><b>Beat {k}</b> · lines {a}-{z} · {secs:.1f}s · {esc(head)}</div>'
+                             f'<div class="said">“{esc(said)}”</div><div class="dec">{dl}</div>'
+                             f'<textarea data-beat="{k}" data-out="{esc(name)}" placeholder="Your note for beat {k} (optional)"></textarea></div>')
+            text += [f"  ⚠ {w}" for w in bwarnings]
+        elif needs_direction(cfg):
+            text.append(f"  (No beat directions yet: run `direction \"{plan_path}\" --start`, decide every beat, then storyboard again.)")
+        for sc in (scenes if beats is None else []):
             said = sc["said"] if len(sc["said"]) <= 140 else sc["said"][:137] + "..."
             notes = "; ".join(sc["notes"])
             text.append(f"  {sc['n']}. lines {sc['lines']} ({sc['seconds']:.1f}s): \"{said}\"" + (f" [{notes}]" if notes else ""))
@@ -4038,7 +4314,14 @@ def cmd_storyboard(args) -> None:
 body{{font-family:system-ui,Arial,sans-serif;margin:24px;background:#f6f6f8;color:#111}}h1{{margin:0 0 8px}}h2{{margin:28px 0 8px}}h2 span{{font-weight:400;color:#666;font-size:14px}}
 .grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}}.card{{background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.08)}}
 .card img{{width:100%;display:block;background:#000;aspect-ratio:16/9;object-fit:cover}}.meta{{padding:8px 10px 0;font-size:13px;color:#444}}.said{{padding:4px 10px;font-size:14px}}
-.notes{{padding:0 10px 10px;font-size:12px;color:#5b4bdb}}.hook{{color:#5b4bdb}}</style></head><body><h1>Storyboard</h1><p>Check the order and what happens in each scene before the preview is made.</p>{''.join(cards_html)}</body></html>"""
+.notes{{padding:0 10px 10px;font-size:12px;color:#5b4bdb}}.hook{{color:#5b4bdb}}
+.dec{{padding:0 10px 6px;font-size:12px;color:#333}}.d{{margin:2px 0}}.d span{{display:inline-block;min-width:62px;color:#5b4bdb;font-weight:600}}
+textarea{{box-sizing:border-box;width:calc(100% - 20px);margin:4px 10px 10px;min-height:46px;font:13px system-ui;border:1px solid #ddd;border-radius:8px;padding:6px}}
+#copy{{position:sticky;top:8px;float:right;background:#5b4bdb;color:#fff;border:0;border-radius:8px;padding:10px 14px;font-size:14px;cursor:pointer}}</style></head>
+<body><button id="copy">Copy my notes</button><h1>Storyboard</h1><p>Check what happens in each beat before the preview is made. Type a note under any beat you want changed, press
+<b>Copy my notes</b> and paste them into the chat (or just say "looks good").</p>{''.join(cards_html)}
+<script>document.getElementById("copy").onclick=function(){{var t=[];document.querySelectorAll("textarea").forEach(function(a){{if(a.value.trim())t.push(a.dataset.out+" beat "+a.dataset.beat+": "+a.value.trim());}});
+var s=t.length?t.join("\\n"):"Storyboard looks good.";(navigator.clipboard?navigator.clipboard.writeText(s):Promise.reject()).then(function(){{document.getElementById("copy").textContent="Copied";}},function(){{prompt("Copy these notes:",s);}});}};</script></body></html>"""
     out = plan_path.with_name(plan_path.stem + "_storyboard.html")
     out.write_text(page, encoding="utf-8")
     say(*text, f"Picture storyboard: {out}", "Show the person this list (and the page), and change the plan until they approve it. Then render.")
@@ -4103,6 +4386,7 @@ def cmd_setup(args) -> None:
         fonts = ensure_fonts(FONT_SOURCES)
         made = [n for n in SOUND_RECIPES if sound_file(n)]
         lines.append(f"✓ theme fonts ({len(fonts)}/{len(FONT_SOURCES)}) and built-in sounds ({len(made)})")
+    lines.append(f"✓ your editing folder: {ensure_studio()} (Recordings, Projects, My Assets, My Style, References)")
     models = ensure_models()
     lines.append(f"✓ face and cut-out models ({len(models)}/{len(MODEL_FILES)})" if len(models) == len(MODEL_FILES) else "✗ face and cut-out models didn't download; run setup again")
     if importlib.util.find_spec("mediapipe") is None:
@@ -4124,6 +4408,19 @@ def cmd_setup(args) -> None:
     say(*lines)
     if restart:
         say("Windows only finds newly installed programs in a new terminal: close this one and run `python davnai.py check` in a new one.")
+
+
+def cmd_workspace(args) -> None:
+    """Shows (and makes, the first time) the person's Davnai Studio folder, with what's in it."""
+    root = ensure_studio()
+    rows = [f"Davnai Studio: {root}"]
+    for sub in ("Recordings", "Projects", "My Assets", "References"):
+        items = [x for x in (root / sub).rglob("*") if x.is_file() and not x.name.startswith(".")] if sub != "Projects" else [x for x in (root / sub).iterdir() if x.is_dir()]
+        rows.append(f"  {sub}: {len(items)} {'project' if sub == 'Projects' else 'file'}{'' if len(items) == 1 else 's'}")
+    recordings = sorted((x for x in (root / "Recordings").iterdir() if x.suffix.lower() in VIDEO_EXT), key=lambda x: x.stat().st_mtime, reverse=True)
+    rows += [f"  newest recording: {recordings[0].name}" if recordings else "  No recordings yet: put the video to edit in Recordings (or say where it is)."]
+    rows.append(f"  Their style notes: {root / 'My Style' / 'Learnings.md'}")
+    say(*rows)
 
 
 def cmd_voice(args) -> None:
@@ -4148,11 +4445,23 @@ def cmd_render(args) -> None:
     outputs = [o for o in plan.get("outputs", []) if not args.only or o.get("name") in args.only]
     if not outputs:
         raise Problem("The plan has no outputs" + (f" named {', '.join(args.only)}." if args.only else "."))
+    if not args.no_direction and not args.from_version:
+        # Short-form outputs are made only from a decided direction (every beat: graphic, B-roll, camera, sound,
+        # captions), so the first preview is close and no beat is left to a default.
+        for cfg in outputs:
+            if not needs_direction(cfg):
+                continue
+            path, beats, errors, _w, _s = direction_for(plan_path, plan, cfg)
+            if beats is None:
+                raise Problem(f"{cfg.get('name') or 'video'} has no beat directions yet. Run: davnai.py direction \"{plan_path}\" --start, decide every beat, "
+                              "show the person the storyboard, then render. (For a simple cut the person described, put \"direction\": \"skip\" in that output.)")
+            if errors:
+                raise Problem(f"{cfg.get('name') or 'video'}: {len(errors)} beat decisions still to make, e.g. {errors[0]} Run: davnai.py direction \"{plan_path}\"")
     brand = load_brand()
     made = []
     for cfg in outputs:
         anchor = Path(cfg.get("voice") or cfg.get("source") or plan.get("source") or plan_path.name)
-        anchor = anchor if anchor.is_absolute() else (plan_path.parent / anchor)
+        anchor = in_plan(plan_path.parent, anchor)
         folder = plan_path.parent if plan_path.parent.name.endswith(".davnai") else workdir(anchor.resolve())
         name = re.sub(r"[^\w\-]", "_", cfg.get("name") or "video")
         if args.from_version:
@@ -4354,7 +4663,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--only", nargs="*", help="only these output names")
     p.add_argument("--from-version", type=int, help="render an earlier version's plan again")
     p.add_argument("--force", action="store_true", help="make outputs again even if nothing changed")
+    p.add_argument("--no-direction", action="store_true", help="render a short-form output without beat directions (not recommended)")
     p.set_defaults(fn=cmd_render)
+    p = sub.add_parser("direction", help="check that every beat has its decisions (graphic, B-roll, camera, sound, captions); --start writes a first split")
+    p.add_argument("plan")
+    p.add_argument("--only", nargs="*", help="only these output names")
+    p.add_argument("--start", action="store_true", help="write <name>.beats.json with the kept lines split into beats to decide")
+    p.set_defaults(fn=cmd_direction)
     p = sub.add_parser("storyboard", help="the scene list and a picture page to approve before rendering")
     p.add_argument("plan")
     p.add_argument("--only", nargs="*", help="only these output names")
@@ -4370,6 +4685,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--speed", type=float, default=1.0)
     p.set_defaults(fn=cmd_voice)
     sub.add_parser("themes", help="the built-in themes").set_defaults(fn=cmd_themes)
+    sub.add_parser("workspace", help="the person's Davnai Studio folder (made the first time): recordings, projects, assets, style").set_defaults(fn=cmd_workspace)
     p = sub.add_parser("review", help="open the review page for the latest preview and wait for the person's notes")
     p.add_argument("plan")
     p.add_argument("--only", nargs="*")

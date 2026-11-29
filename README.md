@@ -35,9 +35,17 @@ Skills that teach your AI to edit videos on your own computer the Davnai way, th
 - **Motion graphics** with [HyperFrames](https://github.com/heygen-com/hyperframes): animated titles, lower thirds, counters, lists, charts, chapter cards, end screens, a feed scroll, a 3D chapter flythrough, glass panels, a 3D picture carousel and HyperFrames' 448 catalog pieces, all in your brand.
 - **No ceiling:** your AI can write its own effects (any ffmpeg filter) and its own graphics (HTML), timed to your words.
 
+### Directed like a designer (3.0)
+
+- **Every beat decided:** your AI splits the video into beats and decides each one (graphic, B-roll, camera, sound, captions) before anything is made. "Nothing here" is allowed, but only with a reason, so no moment is left to a template.
+- **Recipes, not templates:** graphics that act out what you say (a number counting to the figure you said, a notification dropping in, a prompt typing and sending, a verdict stamp, a circle drawn on the thing you point at, a ranking with a filling bar...), adapted to your words and theme every time ([the recipes](skills/davnai-video/reference/recipes.md)).
+- **Motion that makes sense:** every graphic lands on the spoken word, does its job, holds long enough to read and hands off to the next ([motion language](skills/davnai-video/reference/motion-language.md)).
+- **Your own folder:** a **Davnai Studio** folder is made for you: drop recordings in `Recordings`, keep your B-roll, logos and music in `My Assets`, reels you like in `References`. Every video gets its own project with all its versions. Nothing to set up.
+- **It learns you:** what you like is saved in `My Style/Learnings.md`, which you can read and edit.
+
 ### You stay in control
 
-- **Storyboard first:** a scene-by-scene plan and a picture page to approve before anything is rendered.
+- **Three approvals:** the cut, the storyboard (a still of every beat with its decisions and a note box: type notes, copy, paste) and the final.
 - **Review page:** mark moments on the video (change, cut, keep, question) and your AI gets your notes as transcript lines. It remembers your lasting preferences and can match the style of a reel you like.
 - **Quality checks** on every render: black or frozen picture, loudness for social apps, long silences, captions covering a face.
 - **You approve everything:** quick previews first, the final only when you say so, and posts wait for your OK in Davnai.

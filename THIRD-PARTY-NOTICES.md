@@ -6,6 +6,9 @@ Parts of this skill come from other open-source projects and keep their own lice
   (MIT, Copyright (c) 2026 Vibha Ramprakash; licence below). Davnai's changes are under this repo's MIT licence.
 - Face tracking: YuNet (OpenCV Zoo, MIT). Person cut-out: MediaPipe Selfie Segmenter (Google, Apache 2.0).
   Setup downloads both from their makers.
+- The 3.0 working process (rough cut, a decision for every beat, a storyboard with notes, recipes as adaptable
+  constructions, a motion language and a style that learns) was inspired by AI Video Editor 2.0 by Austin Myers (MIT,
+  Copyright (c) 2026 Austin Myers). No code or text was copied; the recipes and guides here are written for Davnai.
 
 ## claude-video-effects licence
 
