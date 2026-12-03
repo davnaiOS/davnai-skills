@@ -31,7 +31,10 @@ jobs:
           if ! curl -fsSL --retry 3 https://davnai.com/skills/davnai-skills.json -o /tmp/info.json; then
             echo "Davnai doesn't serve the skill pack yet (or can't be reached): nothing to do."; echo "update=no" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          live=$(jq -r .version /tmp/info.json)
+          # A page instead of the version file (not released yet, or the site answered with a web page): nothing to do.
+          if ! live=$(jq -er .version /tmp/info.json 2>/dev/null); then
+            echo "::notice::davnai.com didn't return the skill version file yet ($(head -c 60 /tmp/info.json | tr -d '\n'))"; echo "update=no" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           here=$(jq -r .version .claude-plugin/plugin.json)
           echo "Live: $live, here: $here"
           if ! echo "$live" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then echo "::error::Odd version '$live'"; exit 1; fi
