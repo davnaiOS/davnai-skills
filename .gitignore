@@ -3,3 +3,5 @@ __pycache__/
 *.davnai/
 .DS_Store
 !library/sounds/*.wav
+# The skill gallery's 3-second clips (small, made by tools/build_gallery.py) are part of the skill pack.
+!gallery/**/*.mp4

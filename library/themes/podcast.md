@@ -2,6 +2,8 @@
 
 Podcast clips: the whole wide shot on a blurred background, big centred captions, key words stand out.
 
+<a href="../../gallery/themes/podcast.mp4"><img src="../../gallery/themes/podcast.jpg" width="220" alt="themes/podcast"></a>
+
 | | |
 |---|---|
 | Fonts | captions Poppins ExtraBold, titles Poppins ExtraBold |

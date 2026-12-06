@@ -11,6 +11,23 @@ sys.path.insert(0, str(ROOT / "skills" / "davnai-video" / "scripts"))
 import davnai  # noqa: E402
 
 LIB = ROOT / "library"
+GALLERY = ROOT / "gallery"
+
+
+def pic(key: str, up: str, width: int = 220) -> str:
+    """The gallery picture of an entry (it opens the 3-second clip), or nothing while the gallery doesn't have it yet."""
+    if not (GALLERY / f"{key}.jpg").exists():
+        return ""
+    return f'<a href="{up}gallery/{key}.mp4"><img src="{up}gallery/{key}.jpg" width="{width}" alt="{key}"></a>'
+
+
+def pic_row(keys: list[str], up: str) -> str:
+    """Pictures side by side with their names (for pages that cover several entries)."""
+    cells = [f'{pic(k, up, 150)}<br>{k.split("/", 1)[1]}' for k in keys if pic(k, up)]
+    if not cells:
+        return ""
+    rows = ["| " + " | ".join(cells[i:i + 4]) + " |" for i in range(0, len(cells), 4)]
+    return "\n".join(rows[:1] + ["|" + "---|" * min(4, len(cells))] + rows[1:]) + "\n\nClick a picture to play its clip."
 
 EFFECTS = {
     "behind": ("Big words behind the person", "The person is cut out and put back in front of huge words, so the words sit behind them.", "Hooks, a key word, a reveal. Add \"slice\": true and each word slams in on its own beat of the music.", '{ "type": "behind", "text": "STOP DOING THIS", "slice": true, "lines": [12, 13] }'),
@@ -18,7 +35,7 @@ EFFECTS = {
     "compare": ("Before and after", "The left half shows the picture before looks and effects, the right half the finished edit, with labels and a divider.", "Showing off the edit, tutorials, transformations.", '{ "type": "compare", "labels": ["RAW", "EDIT"], "lines": [3, 4] }'),
     "relight": ("Relight the person", "Changes the light around the speaker: spotlight, low_key, silhouette, neon, rim, under_light or golden_hour. The person is cut out so the light hits the room and the person separately (golden_hour needs no cut-out).", "Hooks, dramatic lines, a mood change, music videos.", '{ "type": "relight", "light": "neon", "lines": [4, 6] }'),
     "cycle": ("Pictures cycling behind you", "Pictures (screenshots, products, places, stock) flick past behind the person on each beat of the music (or every 0.4 s), with the person cut out in front. Add \"behind\": false to flick them over the whole frame instead.", "Lists, \"I tried 10 apps\", travel, hooks.", '{ "type": "cycle", "images": ["pics/1.jpg", "pics/2.jpg", "pics/3.jpg"], "lines": [4, 5] }'),
-    "studio": ("Studio effects (51)", "Ready-made effects that track the face and can sit behind the person: orbiting pictures, glass widgets, comment boxes, tier lists, checklists, magazine covers and more. The full list is on its own page.", "Hooks, lists, proof, reveals: see the list.", '{ "type": "studio", "effect": "orbit", "images": ["shots/1.png", "shots/2.png", "shots/3.png"], "lines": [4, 5] }'),
+    "studio": ("Studio effects (54)", "Ready-made effects that track the face and can sit behind the person: orbiting pictures, glass widgets, comment boxes, tier lists, checklists, magazine covers and more. The full list is on its own page.", "Hooks, lists, proof, reveals: see the list.", '{ "type": "studio", "effect": "orbit", "images": ["shots/1.png", "shots/2.png", "shots/3.png"], "lines": [4, 5] }'),
     "custom": ("Your own effect", "Any ffmpeg filter chain your AI writes, timed to transcript lines and checked on a blank frame first. For looks the list doesn't have yet.", "Anything: thermal camera, colour cycling, mirror, pixelate, edge glow.", '{ "type": "custom", "filter": "hue=h=90*t,eq=contrast=1.3", "lines": [8, 9] }'),
     "shake": ("Camera shake", "A short handheld shake.", "Impact moments, punchlines, surprises.", '{ "type": "shake", "lines": [8, 8] }'),
     "flash": ("Flash", "A quick bright flash (0.15 s).", "A cut on the beat, a reveal.", '{ "type": "flash", "lines": [5, 5] }'),
@@ -72,7 +89,7 @@ def build() -> dict[str, str]:
     assert set(MOTION) == set(davnai.MOTION_TYPES), "describe every graphic"
     assert set(TRANSITIONS) == set(davnai.TRANSITIONS) and set(LOOKS) == set(davnai.LOOKS) and set(SOUNDS) == set(davnai.SOUND_RECIPES)
     files: dict[str, str] = {}
-    index = ["# Library", "", "Everything the Davnai skill can put in a video. Each page says what it does, when to use it and the exact plan line. Pictures of each are in [gallery/](../gallery/) as they're added.", ""]
+    index = ["# Library", "", "Everything the Davnai skill can put in a video. Each page says what it does, when to use it and the exact plan line. See each one in the [gallery](../gallery/): a picture and a 3-second clip, made by `davnai.py` on a sample video.", ""]
 
     index += ["## Themes (12)", "", "| theme | feels | fonts | defaults |", "|---|---|---|---|"]
     for name, t in davnai.THEMES.items():
@@ -83,7 +100,7 @@ def build() -> dict[str, str]:
     for name, t in davnai.BUILT_IN_THEMES.items():
         cap = t["caption"]
         files[f"themes/{name}.md"] = page(
-            f"Theme: {name}", t["about"],
+            f"Theme: {name}", t["about"], pic(f"themes/{name}", "../../"),
             "| | |\n|---|---|\n"
             f"| Fonts | captions {davnai.FONT_SOURCES[t['caption_font']][0]}, titles {davnai.FONT_SOURCES[t['title_font']][0]} |\n"
             f"| Captions | {cap['words']} words, {cap['place']}, {cap['anim']} animation{', uppercase' if cap.get('upper') else ''}{', glow' if cap.get('glow') else ''}{', in a box' if cap.get('box') else ''} |\n"
@@ -100,34 +117,35 @@ def build() -> dict[str, str]:
 
     index += ["", f"## Signature effects ({len(EFFECTS)})", "", "| effect | what it does | plan |", "|---|---|---|"]
     for key, (title, what, when, plan) in EFFECTS.items():
-        files[f"effects/{key}.md"] = page(title, what, f"**Use it for:** {when}", f'**In the plan** (inside `"fx": [...]`):\n\n```json\n{plan}\n```', "Optional: `\"strength\"` (default 1). Place it with `\"lines\"`, `\"all\": true` or `\"at\": \"start\"`/`\"end\"`.")
+        files[f"effects/{key}.md"] = page(title, what, pic(f"effects/{key}", "../../") if key != "studio" else pic_row([f"studio/{k}" for k in list(davnai.studio_effects())[:4]], "../../"), f"**Use it for:** {when}", f'**In the plan** (inside `"fx": [...]`):\n\n```json\n{plan}\n```', "Optional: `\"strength\"` (default 1). Place it with `\"lines\"`, `\"all\": true` or `\"at\": \"start\"`/`\"end\"`.")
         index.append(f"| [{title}](effects/{key}.md) | {what} | `\"type\": \"{key}\"` |")
 
     studio = davnai.studio_effects()
-    assert len(studio) >= 51, "the studio engine lists its effects"
+    assert len(studio) >= 54, "the studio engine lists its effects"
     index += ["", f"## Studio effects ({len(studio)})", "", "They track the face and can sit behind the person. Options for each: [reference/studio.md](../skills/davnai-video/reference/studio.md).", "", "| effect | what it does |", "|---|---|"]
     rows = [f"| `{k}` | {v[:1].upper() + v[1:]} |" for k, v in studio.items()]
     index += rows
+    shown = [f"| `{k}` | {v[:1].upper() + v[1:]} | {pic(f'studio/{k}', '../', 120)} |" for k, v in studio.items()]
     files["studio.md"] = page(f"Studio effects ({len(studio)})", "Ready-made effects that track the face and can sit behind the person, drawn on your computer by the studio engine (set up by `python davnai.py setup`). Time them with transcript lines like any effect.",
-                              '```json\n{ "type": "studio", "effect": "glass-widgets", "text": "12", "lines": [9, 10] }\n```', "| effect | what it does |\n|---|---|\n" + "\n".join(rows),
+                              '```json\n{ "type": "studio", "effect": "glass-widgets", "text": "12", "lines": [9, 10] }\n```', "| effect | what it does | see it |\n|---|---|---|\n" + "\n".join(shown),
                               "Options for each: [reference/studio.md](../skills/davnai-video/reference/studio.md). The engine is adapted from open-source work: see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).")
 
-    index += ["", f"## Motion graphics ({len(MOTION)})", "", "In the brand's colours and fonts, made with HyperFrames (`setup --motion`).", "", "| graphic | what it does |", "|---|---|"]
+    index += ["", f"## Motion graphics ({len(MOTION)})", "", "In the brand's colours and fonts, made with HyperFrames (installed by `setup`).", "", "| graphic | what it does |", "|---|---|"]
     for key, (title, what, plan) in MOTION.items():
-        files[f"motion/{key}.md"] = page(title, what, f'**In the plan** (inside `"motion": [...]`):\n\n```json\n{plan}\n```', "Full options: [reference/motion.md](../../skills/davnai-video/reference/motion.md).")
+        files[f"motion/{key}.md"] = page(title, what, pic(f"motion/{key}", "../../") if key != "card" else pic_row([f"cards/{k}" for k in davnai.CARD_KINDS], "../../"), f'**In the plan** (inside `"motion": [...]`):\n\n```json\n{plan}\n```', "Full options: [reference/motion.md](../../skills/davnai-video/reference/motion.md).")
         index.append(f"| [{title}](motion/{key}.md) | {what} |")
 
     index += ["", f"## Transitions ({len(TRANSITIONS)})", "", "Between the parts of `keep` (or faceless scenes): `\"transition\": \"<name>\"`.", ""]
     index += [f"- **{k}**: {v}" for k, v in TRANSITIONS.items()]
-    files["transitions.md"] = page("Transitions", "\n".join(f"- **{k}**: {v}" for k, v in TRANSITIONS.items()), '```json\n"transition": "flash"\n```', "Themes pick one for you; the plan can change it. Talking videos: cut or flash. Faceless: slide or dissolve.")
+    files["transitions.md"] = page("Transitions", "\n".join(f"- **{k}**: {v}" for k, v in TRANSITIONS.items()), pic_row([f"transitions/{k}" for k in TRANSITIONS], "../"), '```json\n"transition": "flash"\n```', "Themes pick one for you; the plan can change it. Talking videos: cut or flash. Faceless: slide or dissolve.")
 
     index += ["", f"## Colour looks ({len(LOOKS)})", "", "`\"look\": \"<name>\"`.", ""]
     index += [f"- **{k}**: {v}" for k, v in LOOKS.items()]
-    files["looks.md"] = page("Colour looks", "\n".join(f"- **{k}**: {v}" for k, v in LOOKS.items()), '```json\n"look": "warm"\n```')
+    files["looks.md"] = page("Colour looks", "\n".join(f"- **{k}**: {v}" for k, v in LOOKS.items()), pic_row([f"looks/{k}" for k in LOOKS], "../"), '```json\n"look": "warm"\n```')
 
     index += ["", f"## Caption animations ({len(ANIMS)})", "", "`\"caption_animation\": \"<name>\"` (or the theme's).", ""]
     index += [f"- **{k}**: {v}" for k, v in ANIMS.items()]
-    files["captions.md"] = page("Caption animations", "\n".join(f"- **{k}**: {v}" for k, v in ANIMS.items()), '```json\n"captions": true,\n"caption_animation": "pop",\n"emphasis": ["free", "mistake"]\n```', "Captions use the Brand Kit's caption style or the theme's, and keep clear of the app buttons on tall videos.")
+    files["captions.md"] = page("Caption animations", "\n".join(f"- **{k}**: {v}" for k, v in ANIMS.items()), pic_row([f"captions/{k}" for k in ANIMS], "../"), '```json\n"captions": true,\n"caption_animation": "pop",\n"emphasis": ["free", "mistake"]\n```', "Captions use the Brand Kit's caption style or the theme's, and keep clear of the app buttons on tall videos.")
 
     index += ["", f"## Built-in sounds ({len(SOUNDS)})", "", "Made by ffmpeg on your computer: nothing to licence. Listen in [sounds/](sounds/).", ""]
     index += [f"- **{k}** ([listen](sounds/{k}.wav)): {v}" for k, v in SOUNDS.items()]
@@ -168,5 +186,17 @@ def write() -> None:
     print(f"Wrote {LIB}")
 
 
+def stamp_engine() -> None:
+    """Writes the studio engine's fingerprint into davnai.py, so the one-file script only runs the engine it was made with."""
+    import re
+    script = ROOT / "skills" / "davnai-video" / "scripts" / "davnai.py"
+    text = script.read_text(encoding="utf-8")
+    new = re.sub(r'^ENGINE_SHA256 = "[0-9a-f]{64}"', f'ENGINE_SHA256 = "{davnai.engine_fingerprint(davnai.ENGINE_BUNDLED)}"', text, count=1, flags=re.M)
+    if new != text:
+        script.write_text(new, encoding="utf-8")
+        print("Updated ENGINE_SHA256 in davnai.py")
+
+
 if __name__ == "__main__":
+    stamp_engine()
     write()

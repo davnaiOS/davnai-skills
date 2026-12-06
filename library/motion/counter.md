@@ -2,6 +2,8 @@
 
 A number counts up.
 
+<a href="../../gallery/motion/counter.mp4"><img src="../../gallery/motion/counter.jpg" width="220" alt="motion/counter"></a>
+
 **In the plan** (inside `"motion": [...]`):
 
 ```json

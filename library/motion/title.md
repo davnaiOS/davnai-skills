@@ -2,6 +2,8 @@
 
 A headline in a brand-colour box: pop, slide, bounce, words, typewriter or glow.
 
+<a href="../../gallery/motion/title.mp4"><img src="../../gallery/motion/title.jpg" width="220" alt="motion/title"></a>
+
 **In the plan** (inside `"motion": [...]`):
 
 ```json

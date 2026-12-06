@@ -2,6 +2,8 @@
 
 Faded colour, scan lines, noise.
 
+<a href="../../gallery/effects/vhs.mp4"><img src="../../gallery/effects/vhs.jpg" width="220" alt="effects/vhs"></a>
+
 **Use it for:** Nostalgia, throwbacks, old clips.
 
 **In the plan** (inside `"fx": [...]`):

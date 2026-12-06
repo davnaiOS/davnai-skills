@@ -1,6 +1,6 @@
 {
   "name": "davnai",
-  "description": "Davnai's skills for editing videos with your own AI and posting them with Davnai.",
+  "description": "Davnai Studio and Davnai Autopilot skills: create videos and posts with your own AI, then publish and automate comments and DMs with Davnai.",
   "owner": {
     "name": "Davnai"
   },
@@ -8,7 +8,7 @@
     {
       "name": "davnai",
       "source": "./",
-      "description": "Edit videos on your computer the Davnai way, then post everywhere with Davnai."
+      "description": "Create with Davnai Studio (edits, Shorts, effects, posts), then publish and automate comment-to-DM with Davnai Autopilot."
     }
   ]
 }

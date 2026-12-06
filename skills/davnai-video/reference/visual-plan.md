@@ -6,14 +6,23 @@ words on it.
 
 ## 1. Beats before pieces: decide every beat
 
-Read the transcript once and split it into **beats**: one phrase each, 1 to 4 seconds (a long sentence is two or three
-beats). `python davnai.py direction "<plan.json>" --start` writes a first split in `<output name>.beats.json` next to
-the plan; adjust it, then decide every beat before you choose pieces:
+Read the transcript once (and note any word it misheard: "a phone" for "a fund", a name or handle) and split it into
+**beats**: one whole idea each, usually one sentence (a long sentence can be two beats, but never cut a sentence so its
+last word is a beat of its own). `python davnai.py direction "<plan.json>" --start` writes a first split by sentence in
+`<output name>.beats.json` next to the plan; join or split them into ideas, then decide every beat before you choose
+pieces:
 
 ```json
-{ "lines": [3, 3], "job": "setup", "kind": "explain", "recipe": "number-count",
-  "graphic": "stat card counting to $7,000, chip '8% a year'", "broll": "none: the card carries it",
-  "camera": "slow push from line 2", "sound": "pop on the landing", "captions": "on, '7,000' in the accent" }
+{ "summary": { "story": "Two people invest the same money; one pays up to $200,000 in tax, the other nothing.",
+               "music": "a steady electronic track, quiet under the voice",
+               "caption_fixes": [{ "heard": "into a phone", "say": "into a fund", "line": 4 }] },
+  "beats": [
+    { "lines": [4, 5], "job": "setup", "kind": "explain", "recipe": "number-count",
+      "graphic": "stat card counting to $7,000, chip '8% a year · 30 years'", "broll": "none: the card carries it",
+      "camera": "hold: the card is what moves", "sound": "pop on the landing", "captions": "on, '$7,000' in the accent",
+      "see": "On \"$7,000\" a dark glass card slides up at the lower right, clear of the face, and a big glowing number counts up from 0 to $7,000 with \"every year\" under it. On \"8%\" a small tag pops in below: \"8% a year · 30 years\". The card stays until \"years\", then drops away as the next beat starts.",
+      "text": ["$7,000", "every year", "8% a year · 30 years"],
+      "why": "The viewer sees the money, the rate and the time before the comparison starts." } ] }
 ```
 
 - **job**: hook, setup, proof, contrast, turn, payoff, ask or breather. A beat with no job gets cut or merged.
@@ -22,10 +31,20 @@ the plan; adjust it, then decide every beat before you choose pieces:
   - `type`: a big word or headline (a title, a poster moment);
   - `explain`: a picture that makes the point land in one second with the sound off: a floating card, a scene, B-roll,
     a before and after.
-- **recipe**: how the moment is built (`recipes.md`), or your own, described in `graphic`.
+- **recipe**: how the moment is built (`recipes.md`), or your own, described in `graphic`. These names are for you: the
+  person never sees them.
 - **graphic, broll, camera, sound, captions**: a decision each. "none", "hold" or "quiet" is a real decision when it
   says why ("none: the face carries this line"). Sound only for the moments that carry the story: a riser into a
   reveal, an impact on the biggest line, silence before a punchline.
+- **see** (the heart of the storyboard, read by the person): what the viewer sees, in plain words, as if describing the
+  finished video to someone who can't watch it: where on screen (top third, lower right, behind the person), how big,
+  what colour, how it comes in and how it leaves, and on which word. At least 20 words for a type or explain beat, 8 for
+  talk. Never the working words ("punch-and-breathe", "hold: the card is the movement").
+- **text**: the exact words on screen, as a list ([] when there are none). The storyboard sketches them on the picture
+  where `see` places them; `"place"` (top, middle, lower, behind, full) overrides that.
+- **why**: one line on what the beat does for the viewer.
+- **summary** (once, at the top of the file): the video in one sentence, the music and its mood, and every word the
+  transcript misheard (`caption_fixes`), so the captions get fixed too.
 
 `python davnai.py direction "<plan.json>"` checks it: every beat decided, every kept line in a beat, no number on
 screen that isn't said, and the variety rules below. Short-form outputs don't render until it passes (a simple cut the
@@ -34,6 +53,8 @@ person described can say `"direction": "skip"`). Then put the pieces in the plan
 Then read the beats as a whole:
 
 - never the same kind three beats in a row;
+- no look (recipe) more than twice, and words behind the person at most once, only when the person is small enough in the
+  frame for the words to show;
 - at least a quarter of the beats are `explain`;
 - the strongest visual sits on the strongest line;
 - neighbouring beats look different: layout, size, background, colour or direction of motion;

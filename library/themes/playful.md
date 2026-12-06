@@ -2,6 +2,8 @@
 
 Bright and bouncy: rounded tilted stickers, big friendly letters, pops. For lifestyle, kids' and food content.
 
+<a href="../../gallery/themes/playful.mp4"><img src="../../gallery/themes/playful.jpg" width="220" alt="themes/playful"></a>
+
 | | |
 |---|---|
 | Fonts | captions Righteous, titles Bungee |

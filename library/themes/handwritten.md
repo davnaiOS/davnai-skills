@@ -2,6 +2,8 @@
 
 Creator notebook: marker handwriting, tilted notes, casual pops.
 
+<a href="../../gallery/themes/handwritten.mp4"><img src="../../gallery/themes/handwritten.jpg" width="220" alt="themes/handwritten"></a>
+
 | | |
 |---|---|
 | Fonts | captions Permanent Marker, titles Permanent Marker |

@@ -2,6 +2,8 @@
 
 A full-screen chapter card wipes in and out.
 
+<a href="../../gallery/motion/chapter.mp4"><img src="../../gallery/motion/chapter.jpg" width="220" alt="motion/chapter"></a>
+
 **In the plan** (inside `"motion": [...]`):
 
 ```json

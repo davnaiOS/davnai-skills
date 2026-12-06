@@ -41,7 +41,8 @@ ALIASES = {'the-noise': 'noise', 'the-lineup': 'lineup', 'bill': 'the-bill', 'to
            'liquid-glass': 'liquid-glass-graph', 'glass-graph': 'liquid-glass-graph', 'carousel': 'carousel-spin', 'match': 'match-cut',
            'toggles': 'settings-toggles', 'apple-toggles': 'settings-toggles', 'led': 'led-sign', 'push': 'slow-push', 'push-in': 'slow-push',
            'ots': 'over-the-shoulder-zoom', 'shoulder-zoom': 'over-the-shoulder-zoom', 'corner-zoom': 'over-the-shoulder-zoom',
-           'tape': 'tape-label', 'select': 'select-resize', 'resize': 'select-resize', 'trim': 'wave-trim', 'strike': 'huge-strike', 'crayon': 'crayon-write', 'deal': 'fan-build', 'imessage': 'messages', 'texts': 'messages', 'notifications': 'messages', 'grid': 'place-in-grid', 'profile-grid': 'place-in-grid'}
+           'tape': 'tape-label', 'select': 'select-resize', 'resize': 'select-resize', 'trim': 'wave-trim', 'strike': 'huge-strike', 'crayon': 'crayon-write', 'deal': 'fan-build', 'imessage': 'messages', 'texts': 'messages', 'notifications': 'messages', 'grid': 'place-in-grid', 'profile-grid': 'place-in-grid',
+           'article': 'news-article', 'news': 'news-article', 'newspaper': 'news-article', 'news-page': 'news-article', 'essay': 'essay-page', 'journal': 'essay-page', 'blog-post': 'essay-page', 'phone': 'phone-player', 'iphone': 'phone-player', 'iphone-style': 'phone-player', 'player': 'phone-player', 'video-player': 'phone-player'}
 LOOK_NAMES = {'glitter-spotlight': ('spotlight', 'sparkle'), 'glitter': ('spotlight', 'sparkle')}  # a named look of another effect
 CARD_FX = ('fan-build', 'noise', 'orbit', 'carousel-spin', 'place-in-grid', 'check-pills', 'profile-wall', 'phone-fan', 'broll-split', 'timeline')
 
@@ -2174,6 +2175,257 @@ def fx_fan_build(c, e):
         if c.lt < t0: break
         q = ease_out((c.lt - t0) / 0.3); a = -95 + (-62 + 124 * i / max(1, n - 1) + 95) * q; r = math.radians(a)
         place(c, cards[i], px + R * math.sin(r), py - R * math.cos(r), 1, -a, al, behind=True)
+
+
+# ---------- pack 6: pages and phones (owner, 30 Nov 2026) ----------
+def lerp_box(k, a, b): return tuple(x + (y - x) * k for x, y in zip(a, b))
+
+
+def inset(c, src, srcm, box, r, head=0.42, zoom=1.0):
+    """Davnai: put the video into a box (a photo slot, a phone screen), cropped around the face to the box's shape.
+    The person mask and the face follow, so later effects still know where you are."""
+    bx, by, bw, bh = [int(round(v)) for v in box]
+    bw, bh = max(2, bw), max(2, bh)
+    asp = bw / bh
+    if c.W / c.H > asp: ch = float(c.H); cw = ch * asp
+    else: cw = float(c.W); ch = cw / asp
+    cw, ch = cw / max(1.0, zoom), ch / max(1.0, zoom)
+    x0 = clamp(c.fx - cw / 2, 0, c.W - cw); y0 = clamp(c.fy - ch * head, 0, c.H - ch)
+    xi, yi = int(x0), int(y0); xe, ye = max(xi + 2, int(min(c.W, x0 + cw))), max(yi + 2, int(min(c.H, y0 + ch)))
+    crop = cv2.resize(src[yi:ye, xi:xe], (bw, bh), interpolation=cv2.INTER_LINEAR)
+    mcrop = cv2.resize(srcm[yi:ye, xi:xe], (bw, bh), interpolation=cv2.INTER_LINEAR)
+    a = to_np(rrect(bw, bh, max(1, int(r)), (255, 255, 255, 255)))[..., 3]
+    X0, Y0, X1, Y1 = max(0, bx), max(0, by), min(c.W, bx + bw), min(c.H, by + bh)
+    if X1 <= X0 or Y1 <= Y0: return
+    aa = a[Y0 - by:Y1 - by, X0 - bx:X1 - bx]
+    reg = c.img[Y0:Y1, X0:X1]
+    reg[:] = reg * (1 - aa[..., None]) + crop[Y0 - by:Y1 - by, X0 - bx:X1 - bx] * aa[..., None]
+    m = np.zeros_like(c.m); m[Y0:Y1, X0:X1] = mcrop[Y0 - by:Y1 - by, X0 - bx:X1 - bx] * aa; c.m = m
+    s = bw / (xe - xi)
+    c.fx, c.fy, c.fw = bx + (c.fx - xi) * s, by + (c.fy - yi) * s, c.fw * s
+
+
+def wrap(words, f, max_w):
+    lines, cur = [], []
+    for w in words:
+        if cur and f.getlength(' '.join(cur + [w])) > max_w: lines.append(cur); cur = [w]
+        else: cur.append(w)
+    if cur: lines.append(cur)
+    return lines
+
+
+def headline_fit(text, kind, max_w, start, max_lines):
+    size = int(start); words = text.split()
+    while True:
+        lines = wrap(words, font(kind, size), max_w)
+        if (len(lines) <= max_lines and all(font(kind, size).getlength(' '.join(l)) <= max_w for l in lines)) or size < 20: return size, lines
+        size = int(size * 0.93)
+
+
+def hl_words(e):
+    v = e.o.get('hl', '')
+    v = ' '.join(v) if isinstance(v, (list, tuple)) else str(v)
+    return {w.strip('.,!?:;"\'').lower() for w in v.replace('|', ' ').split() if w.strip()}
+
+
+def marker_headline(c, e, x0, y0, size, lines, kind, ink, mark, t_in=0.35, t_mark=0.75, al=1.0, lead=1.12):
+    """A headline that rises in line by line, then a highlighter sweeps over the chosen words (`hl`)."""
+    f = font(kind, size); hl = hl_words(e); asc = f.getbbox('Hg')
+    for j, ln in enumerate(lines):
+        kj = ease_out((c.lt - t_in - 0.08 * j) / 0.3)
+        if kj <= 0: continue
+        y = y0 + j * size * lead
+        w_line = f.getlength(' '.join(ln)) + size
+        lay = Image.new('RGBA', (int(w_line) + 8, int(size * 1.45)), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+        x = 4
+        for wi, word in enumerate(ln):
+            wl = f.getlength(word)
+            if word.strip('.,!?:;"\'').lower() in hl:
+                mk = ease_out((c.lt - t_mark - 0.06 * wi) / 0.28)
+                if mk > 0: d.rectangle([x - size * 0.06, size * 0.22 - asc[1] * 0.0 + asc[1], x - size * 0.06 + (wl + size * 0.12) * mk, asc[3] + size * 0.08], fill=mark + (255,))
+            d.text((x, size * 0.1), word, font=f, fill=ink + (255,))
+            x += wl + f.getlength(' ')
+        comp(c, lay, x0 - 4, y + (1 - kj) * size * 0.4, al * kj)
+
+
+@effect('news-article', 'you become the photo in a news article: a masthead, your picture, then a headline that rises in and gets highlighted')
+def fx_news_article(c, e):
+    W, H = c.W, c.H
+    kk = ease_out(c.lt / 0.45) * ease_out((e.d - c.lt) / 0.3)
+    if kk <= 0: return
+    al = clamp((e.d - c.lt - 0.3) / 0.15)  # the words leave first, then the page
+    ink, accent, mark = rgb(e.o.get('ink'), (20, 22, 28)), rgb(e.o.get('color'), (10, 102, 214)), rgb(e.o.get('mark'), (255, 221, 64))
+    hero = (W * 0.06, H * 0.095, W * 0.88, H * 0.33)
+    text = e.o.get('text', 'How AI became the video editor nobody saw coming')
+    def build():
+        im = Image.new('RGBA', (W, H), (250, 249, 246, 255)); d = ImageDraw.Draw(im)
+        bar = int(H * 0.07); d.rectangle([0, 0, W, bar], fill=rgb(e.o.get('bar'), (18, 22, 34)) + (255,))
+        name = e.o.get('name', 'The Daily Edit'); fm = font('didoneb', W * 0.052)
+        d.text((W * 0.06, bar / 2), name, font=fm, fill=(255, 255, 255, 255), anchor='lm')
+        nav = e.o.get('nav', 'World  Business  Tech  Culture'); fn = font('ui', W * 0.024)
+        if W * 0.06 + fm.getlength(name) + fn.getlength(nav) + W * 0.08 < W * 0.94:
+            d.text((W * 0.94, bar / 2), nav, font=fn, fill=(176, 182, 196, 255), anchor='rm')
+        cap_y = hero[1] + hero[3] + H * 0.012
+        d.text((hero[0], cap_y), e.o.get('caption', f'Photo: {NAME}'), font=font('ui', W * 0.021), fill=(128, 128, 136, 255))
+        tag = tracked(str(e.o.get('tag', 'TECHNOLOGY')).upper(), int(W * 0.026), 'uib', accent, W * 0.005)
+        im.alpha_composite(tag, (int(hero[0]) - 4, int(H * 0.462)))
+        size, lines = headline_fit(text, 'didoneb', W * 0.88, W * 0.092, 4)
+        by_y = H * 0.5 + len(lines) * size * 1.12 + H * 0.018
+        d.text((hero[0], by_y), e.o.get('byline', f'By {NAME}  ·  4 min read'), font=font('uim', W * 0.026), fill=(96, 98, 108, 255))
+        y = by_y + H * 0.045; fb = font('ui', W * 0.03)
+        sub = e.o.get('sub')
+        if sub:
+            for ln in wrap(str(sub).split(), fb, W * 0.88)[:4]:
+                if y > H * 0.95: break
+                d.text((hero[0], y), ' '.join(ln), font=fb, fill=(54, 56, 64, 255)); y += W * 0.045
+        else:
+            for j in range(6):
+                if y > H * 0.95: break
+                d.rounded_rectangle([hero[0], y, hero[0] + W * 0.88 * (0.62 if j == 5 else 0.97 - 0.05 * (j % 2)), y + W * 0.016], W * 0.008, fill=(222, 222, 226, 255)); y += W * 0.042
+        return to_np(im)[..., :3], size, lines
+    P, size, lines = cached(e, 'page', build)
+    src, srcm = c.img.copy(), c.m.copy()
+    c.img = c.img * (1 - kk) + P * kk
+    inset(c, src, srcm, lerp_box(kk, (0, 0, W, H), hero), W * 0.018 * kk, head=0.38)
+    marker_headline(c, e, hero[0], H * 0.5, size, lines, 'didoneb', ink, mark, 0.32, 0.8, al)
+
+
+@effect('essay-page', 'you become the photo on an essay page: a serif masthead, your picture in a warm film tone and a big headline with a highlighted word')
+def fx_essay_page(c, e):
+    W, H = c.W, c.H
+    kk = ease_out(c.lt / 0.45) * ease_out((e.d - c.lt) / 0.3)
+    if kk <= 0: return
+    al = clamp((e.d - c.lt - 0.3) / 0.15)  # the words leave first, then the page
+    ink, mark = rgb(e.o.get('ink'), (28, 24, 22)), rgb(e.o.get('color'), (255, 214, 10))
+    hero = (W * 0.1, H * 0.2, W * 0.8, H * 0.27)
+    text = e.o.get('text', 'On editing with AI and the death of the timeline')
+    def build():
+        im = Image.new('RGBA', (W, H), rgb(e.o.get('paper'), (243, 236, 224)) + (255,)); d = ImageDraw.Draw(im)
+        name = e.o.get('name', 'Lantern')
+        m = fit_text(name, W * 0.8, 'didoneb', int(W * 0.14), fill=ink)
+        im.alpha_composite(m, (int((W - m.width) / 2), int(H * 0.035)))
+        d.text((W / 2, H * 0.035 + m.height + H * 0.004), e.o.get('sub', 'Essays on craft, culture and the tools we make with'), font=font('didonei', W * 0.03), fill=(112, 100, 88, 255), anchor='mt')
+        ry = H * 0.17; d.line([(W * 0.08, ry), (W * 0.92, ry)], fill=ink + (255,), width=max(2, W // 540))
+        size, lines = headline_fit(text, 'didoneb', W * 0.84, W * 0.108, 4)
+        by_y = H * 0.505 + len(lines) * size * 1.08 + H * 0.02
+        bl = tracked(str(e.o.get('byline', f'BY {NAME}  ·  ESSAY')).upper(), int(W * 0.024), 'uim', (112, 100, 88), W * 0.005)
+        im.alpha_composite(bl, (int(W * 0.08) - 4, int(by_y)))
+        return to_np(im)[..., :3], size, lines
+    P, size, lines = cached(e, 'page', build)
+    src, srcm = c.img.copy(), c.m.copy()
+    tone = e.o.get('grade', 'film')
+    if tone != 'none':
+        g = grade(src, 'bw') if tone == 'bw' else np.clip(grade(src, 'bw') * np.float32([1.06, 0.98, 0.84]) + np.float32([0.02, 0.01, 0.0]), 0, 1)
+        src = src * (1 - 0.85 * kk) + g * 0.85 * kk
+    c.img = c.img * (1 - kk) + P * kk
+    inset(c, src, srcm, lerp_box(kk, (0, 0, W, H), hero), W * 0.006 * kk, head=0.4)
+    marker_headline(c, e, W * 0.08, H * 0.505, size, lines, 'didoneb', ink, mark, 0.32, 0.8, al, lead=1.08)
+
+
+def phone_status(w, h, r=0, ink=(18, 18, 20)):
+    im = Image.new('RGBA', (w, h), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.rounded_rectangle([0, 0, w - 1, max(h + int(r), 2 * int(r)) + 2], min(int(r), max(0, w // 2 - 1)), fill=(255, 255, 255, 255))
+    if h < 24 or w < 80: return im  # too small for the details (tiny previews)
+    d.text((w * 0.1, h * 0.55), '9:41', font=font('uib', h * 0.42), fill=ink + (255,), anchor='lm')
+    iw, ih = w * 0.3, h * 0.62; d.rounded_rectangle([(w - iw) / 2, h * 0.2, (w + iw) / 2, h * 0.2 + ih], ih / 2, fill=(0, 0, 0, 255))
+    bw_, bh_ = h * 0.5, h * 0.26; bx = w * 0.88 - bw_; by = h * 0.55 - bh_ / 2
+    d.rounded_rectangle([bx, by, bx + bw_, by + bh_], bh_ * 0.3, outline=ink + (255,), width=max(2, int(h * 0.03)))
+    d.rounded_rectangle([bx + h * 0.04, by + h * 0.04, bx + bw_ * 0.72, by + bh_ - h * 0.04], bh_ * 0.2, fill=ink + (255,))
+    return im
+
+
+def phone_appbar(w, h, name, ink=(18, 18, 20)):
+    im = Image.new('RGBA', (w, h), (255, 255, 255, 255)); d = ImageDraw.Draw(im)
+    if h < 24 or w < 80: return im
+    s = h * 0.5; x = w * 0.06; y = (h - s) / 2
+    d.rounded_rectangle([x, y, x + s, y + s], s * 0.22, fill=(236, 236, 240, 255))
+    d.polygon([(x + s * 0.38, y + s * 0.28), (x + s * 0.38, y + s * 0.72), (x + s * 0.74, y + s * 0.5)], fill=ink + (255,))
+    f = font('uib', h * 0.32); txt = name
+    while f.getlength(txt) > w * 0.62 and len(txt) > 6: txt = txt[:-5] + '…' if not txt.endswith('…') else txt[:-2] + '…'
+    d.text((x + s * 1.35, h / 2), txt, font=f, fill=ink + (255,), anchor='lm')
+    ax = w * 0.9; aw = max(2, int(h * 0.05))
+    d.line([(ax, h * 0.3), (ax, h * 0.62)], fill=ink + (255,), width=aw)
+    d.line([(ax - h * 0.12, h * 0.5), (ax, h * 0.63), (ax + h * 0.12, h * 0.5)], fill=ink + (255,), width=aw, joint='curve')
+    d.line([(ax - h * 0.15, h * 0.72), (ax + h * 0.15, h * 0.72)], fill=ink + (255,), width=aw)
+    d.line([(0, h - 1), (w, h - 1)], fill=(228, 228, 232, 255), width=max(1, int(h * 0.02)))
+    return im
+
+
+def phone_toggles(c, e, cw, ts, rows, on):
+    """A small white settings card with switches that flip on, one row at a time."""
+    W = c.W; rh = int(W * 0.07); ch = rh * len(rows); tw, th = int(W * 0.075), int(W * 0.044)
+    icons = [(255, 196, 0), (175, 82, 222), (255, 112, 67), (52, 120, 246), (52, 199, 89)]
+    def base():
+        im = rrect(cw, ch, int(W * 0.03), (255, 255, 255, 236)); d = ImageDraw.Draw(im); f = font('uim', W * 0.028)
+        for i, s in enumerate(rows):
+            cy = i * rh + rh / 2; s0 = W * 0.034
+            d.rounded_rectangle([W * 0.025, cy - s0 / 2, W * 0.025 + s0, cy + s0 / 2], s0 * 0.25, fill=icons[i % len(icons)] + (255,))
+            d.text((W * 0.075, cy), s, font=f, fill=(18, 18, 20, 255), anchor='lm')
+            if i: d.line([(W * 0.075, i * rh), (cw, i * rh)], fill=(226, 226, 230, 255), width=max(1, W // 900))
+        return im
+    im = cached(e, 'tgl', base).copy(); d = ImageDraw.Draw(im)
+    off = np.float32((229, 229, 234))
+    for i in range(len(rows)):
+        u = ease_out((c.lt - ts[i]) / 0.2) if i < len(ts) else 0.0
+        col = tuple(int(v) for v in off * (1 - u) + np.float32(on) * u) + (255,)
+        x0 = cw - W * 0.025 - tw; y0 = i * rh + (rh - th) / 2
+        d.rounded_rectangle([x0, y0, x0 + tw, y0 + th], th // 2, fill=col)
+        kr = th / 2 - W * 0.004; kx = x0 + th / 2 + (tw - th) * u; ky = y0 + th / 2
+        d.ellipse([kx - kr, ky - kr, kx + kr, ky + kr], fill=(255, 255, 255, 255))
+    return shadowed(im, max(6, W // 120), W // 200, 90)
+
+
+@effect('phone-player', 'your video shrinks into a phone playing it, with the file name on top, a moving play bar and a card of switches that flip on')
+def fx_phone_player(c, e):
+    W, H = c.W, c.H
+    kk = ease_out(c.lt / 0.45) * ease_out((e.d - c.lt) / 0.3)
+    if kk <= 0: return
+    al = clamp((e.d - c.lt - 0.3) / 0.15)  # the words leave first, then the page
+    sw = W * 0.66; sh = min(H * 0.8, sw * 2.05); sx = (W - sw) / 2; sy = (H - sh) * 0.46
+    bx, by, bw, bh = lerp_box(kk, (0, 0, W, H), (sx, sy, sw, sh)); r = W * 0.075 * kk
+    src, srcm = c.img.copy(), c.m.copy()
+    small = cv2.resize(src, (max(2, W // 16), max(2, H // 16)), interpolation=cv2.INTER_AREA)
+    bg = cv2.GaussianBlur(cv2.resize(small, (W, H), interpolation=cv2.INTER_LINEAR), (0, 0), 12) * 0.5
+    c.img = c.img * (1 - kk) + bg * kk
+    t = W * 0.016 * kk
+    if kk > 0.02:
+        body = rrect(bw + 2 * t, bh + 2 * t, r + t, (14, 14, 16, 255), outline=(70, 70, 76, 255), width=max(1, int(W * 0.003)))
+        sb = shadowed(body, max(8, W // 40), W // 80, int(150 * kk))
+        pad = (sb.width - body.width) / 2
+        comp(c, sb, bx - t - pad, by - t - pad, kk)
+        comp(c, rrect(bw, bh, r, (255, 255, 255, 255)), bx, by, kk)
+    st_h, ab_h = bh * 0.045 * kk, bh * 0.06 * kk
+    vy, vh = by + st_h + ab_h, bh - st_h - ab_h
+    inset(c, src, srcm, (bx, vy, bw, vh), r, head=0.34)
+    if kk > 0.3:
+        a = clamp((kk - 0.3) / 0.4) * al
+        if st_h > 4: comp(c, cached(e, ('st', int(bw), int(st_h), int(r)), lambda: phone_status(int(bw), int(st_h), r)), bx, by, a)
+        name = e.o.get('name', 'my-video.mp4')
+        if ab_h > 4: comp(c, cached(e, ('ab', int(bw), int(ab_h)), lambda: phone_appbar(int(bw), int(ab_h), name)), bx, by + st_h, a)
+        # the play bar: a soft dark fade, play button, scrubber and time
+        ph = int(vh * 0.12)
+        if ph > 8:
+            grad = cached(e, ('pg', int(bw), ph), lambda: Image.fromarray(np.dstack([np.zeros((ph, int(bw), 3), np.uint8), (np.linspace(0, 150, ph)[:, None] * np.ones((1, int(bw)))).astype(np.uint8)]), 'RGBA'))
+            comp(c, grad, bx, vy + vh - ph, a)
+            prog = clamp(c.lt / e.d)
+            lay = Image.new('RGBA', (int(bw), ph), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+            ly = ph * 0.7; lx0, lx1 = bw * 0.07, bw * 0.93; lw = max(2, int(W * 0.004))
+            d.line([(lx0, ly), (lx1, ly)], fill=(255, 255, 255, 110), width=lw)
+            d.line([(lx0, ly), (lx0 + (lx1 - lx0) * prog, ly)], fill=(255, 255, 255, 255), width=lw)
+            kr = W * 0.009; kx = lx0 + (lx1 - lx0) * prog; d.ellipse([kx - kr, ly - kr, kx + kr, ly + kr], fill=(255, 255, 255, 255))
+            total = float(e.o.get('length_seconds', e.d)); now = prog * total
+            fmt = lambda s: f'{int(s) // 60}:{int(s) % 60:02d}'
+            d.text((lx0, ly - W * 0.02), f'{fmt(now)} / {fmt(total)}', font=font('uim', W * 0.022), fill=(255, 255, 255, 235), anchor='ls')
+            px, py, ps = lx1 - W * 0.012, ly - W * 0.034, W * 0.012
+            for x0_ in (px - ps, px + ps * 0.3): d.rectangle([x0_, py - ps, x0_ + ps * 0.7, py + ps], fill=(255, 255, 255, 235))
+            comp(c, lay, bx, vy + vh - ph, a)
+        rows = e.o.get('text', 'Good lighting|Main character|Edited with Davnai')
+        rows = [s for s in (rows if isinstance(rows, list) else str(rows).split('|')) if s.strip()]
+        if rows and kk > 0.9:
+            ts = [float(x) for x in str(e.o['ticks']).split('|')] if e.o.get('ticks') else [0.75 + 0.35 * i for i in range(len(rows))]
+            card_im = phone_toggles(c, e, int(bw * 0.72), ts, rows, rgb(e.o.get('color'), (52, 199, 89)))
+            q = pop(c, 0.55, 0.35)
+            place(c, card_im, bx + bw * 0.06 + card_im.width / 2, vy + vh - ph - card_im.height / 2 - vh * 0.01, 0.7 + 0.3 * q, 0, a * clamp((c.lt - 0.55) / 0.12))
 
 
 # ---------- video in/out + tracking ----------

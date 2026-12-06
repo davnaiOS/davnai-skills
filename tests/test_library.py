@@ -63,3 +63,16 @@ def test_your_own_theme_file_is_picked_up(tmp_path, monkeypatch):
         assert "broken" not in davnai.THEMES and any("broken.json" in p for p in problems)
     finally:
         davnai.THEMES.pop("mine", None)
+
+
+def test_gallery_has_a_picture_and_clip_of_everything(tmp_path):
+    """Everything the library lists can be seen before it's asked for (python tools/build_gallery.py makes what's missing)."""
+    import build_gallery
+
+    entries = build_gallery.items(tmp_path)
+    assert {k.split("/")[0] for k in entries} == {c[0] for c in build_gallery.CATEGORIES}
+    missing = [k for k in entries if not ((ROOT / "gallery" / f"{k}.jpg").exists() and (ROOT / "gallery" / f"{k}.mp4").exists())]
+    assert missing == [], f"run python tools/build_gallery.py --only {' '.join(missing[:5])}"
+    pages = (ROOT / "gallery" / "README.md").read_text(encoding="utf-8") + (ROOT / "gallery" / "index.html").read_text(encoding="utf-8")
+    assert all(f"{k}.mp4" in pages for k in entries), "run python tools/build_gallery.py --pages"
+    assert (ROOT / "gallery" / "sample" / "presenter.jpg").exists()

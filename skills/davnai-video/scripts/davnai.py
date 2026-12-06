@@ -16,7 +16,7 @@ Commands (python davnai.py <command> --help for details):
   match <reel.mp4>          read a reel they like (pace, colour, loudness) and suggest settings
   catalog [words]           search HyperFrames' 448 ready-made pieces; catalog-get <name> to adapt one
   render <plan.json>        previews (v1, v2, ...); --final for full quality; motion graphics via HyperFrames
-  setup [--motion]          install what's missing (asks first; --yes when the person already agreed)
+  setup                     install everything the edits use, motion graphics included (asks first; --yes when the person already agreed)
   voice "<text>"            a free voice-over made on this computer (faceless videos)
   probe <file>              name, size, length, width, height (for upload_from_computer)
   upload <file> <ticket>    send the final to Davnai (ticket from upload_from_computer)
@@ -44,18 +44,20 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "3.0.0"
+VERSION = "3.7.0"
 UA = f"davnai-skill/{VERSION}"
 BRAND_DIR = Path(os.environ.get("DAVNAI_HOME", Path.home() / ".davnai")) / "brand"
 # The person's own folder for everything video (3.0): recordings in, projects (plans, storyboards, versions, finals),
 # their assets, their style and the reels they like. Made by itself; nothing for the person to set up.
 STUDIO_DIR = Path(os.environ.get("DAVNAI_STUDIO", Path.home() / "Davnai Studio"))
-STUDIO_FOLDERS = ("Recordings", "Projects", "My Assets/B-roll", "My Assets/Pictures", "My Assets/Logos", "My Assets/Music",
+STUDIO_FOLDERS = ("Recordings", "Finished", "Projects", "My Assets/B-roll", "My Assets/Pictures", "My Assets/Logos", "My Assets/Music",
                   "My Assets/Sounds", "My Style", "References")
 STUDIO_README = """Davnai Studio: your editing folder (made by the Davnai skill; you never need to organise it by hand).
 
 Recordings   Put the videos you want edited here (or anywhere: tell your AI where they are). They are never changed.
-Projects     One folder per video: the plan, the storyboard, every version (v1, v2...) and the final.
+Finished     Only your finished videos, one file each, ready to post. Nothing else goes in here.
+Davnai Dashboard.html   Double-click it: your finished videos (they play), each project and where it is, what's waiting.
+Projects     One folder per video: the plan, the storyboard and every version (v1, v2...) while you work on it.
 My Assets    Your own B-roll, pictures, logos, music and sound effects. Your AI uses these first.
 My Style     What you like, learned from your edits (Learnings.md). Edit it any time.
 References   Reels or videos whose style you like. Your AI studies them before planning.
@@ -164,13 +166,59 @@ def ensure_studio() -> Path:
     return STUDIO_DIR
 
 
+def finished_dir(source: Path) -> Path:
+    """Where finished videos go (owner, 2 Dec 2026: "a folder that has only the finished videos, easy to locate"):
+    Davnai Studio/Finished, one file per finished video and nothing else. In the desktop app's sandbox, a "Finished"
+    folder beside the video, in the folder the person added."""
+    folder = source.resolve().parent / "Finished" if sandboxed() else ensure_studio() / "Finished"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def file_final(made: Path, project: Path, source: Path, name: str) -> Path:
+    """Moves a final out of its project folder into Finished as "<video> - <output>.mp4" (a final made again replaces its
+    own file; another video's file of the same name is never touched: a number is added instead). Pure file moves."""
+    finals = project / "finals.json"
+    try:
+        known = json.loads(finals.read_text(encoding="utf-8")) if finals.exists() else {}
+    except (json.JSONDecodeError, OSError):
+        known = {}
+    folder = finished_dir(source)
+    stem = re.sub(r'[<>:"/\\|?*]+', " ", f"{source.stem} - {name}").strip()
+    target = Path(known[name]) if name in known and Path(known[name]).parent == folder else None
+    if target is None:
+        n = 1
+        target = folder / f"{stem}{made.suffix}"
+        while target.exists():
+            n += 1
+            target = folder / f"{stem} ({n}){made.suffix}"
+    if target.exists():
+        target.unlink()
+    shutil.move(str(made), str(target))
+    known[name] = str(target)
+    finals.write_text(json.dumps(known, indent=1), encoding="utf-8")
+    return target
+
+
+def sandboxed() -> bool:
+    """True when the AI runs its commands in the Claude desktop app's sandbox: its home folder isn't the person's, and
+    only the folders they added are theirs (mounted in ~/mnt). Then a Davnai Studio in "home" would be invisible to them."""
+    if os.environ.get("DAVNAI_STUDIO"):
+        return False
+    if os.environ.get("DAVNAI_SANDBOX") in ("0", "1"):
+        return os.environ["DAVNAI_SANDBOX"] == "1"
+    home = Path.home()
+    return str(home).startswith("/sessions/") and (home / "mnt").is_dir()
+
+
 def workdir(source: Path) -> Path:
-    """The video's project folder. An older "<video>.davnai" folder next to the video keeps being used; otherwise it is
+    """The video's project folder. An older "<video>.davnai" folder next to the video keeps being used (and in the desktop
+    app's sandbox it is always next to the video, so the person can find it); otherwise it is
     Davnai Studio/Projects/<video name>.davnai (a number is added when two different videos share a name). It remembers
     where the video is (source.json), so plans can name the video and nearby files by their short names."""
     source = source.resolve()
     beside = source.with_name(source.name + ".davnai")
-    if beside.is_dir() or (load_style().get("preferences") or {}).get("projects_next_to_video"):
+    if beside.is_dir() or sandboxed() or (load_style().get("preferences") or {}).get("projects_next_to_video"):
         beside.mkdir(exist_ok=True)
         return beside
     projects = ensure_studio() / "Projects"
@@ -288,11 +336,13 @@ def cmd_check(_args) -> None:
     if node_major() >= 22 and hf.exists():
         lines.append("✓ motion graphics (HyperFrames)")
     else:
-        lines.append("· optional: motion graphics need Node.js 22+ and HyperFrames: python davnai.py setup --motion")
+        ok = False
+        lines.append("✗ motion graphics and voice-overs (Node.js 22+ and HyperFrames): run python davnai.py setup")
     studio = studio_problem()
     lines.append(f"✓ studio effects ({len(studio_effects())}) and cut-out" if studio is None else f"· optional: {studio}")
     lines.append("✓ Brand Kit saved" if (BRAND_DIR / "brand.json").exists() else "· Brand Kit not saved yet: call get_brand_files in Davnai, then run: davnai.py brand \"<brand_url>\"")
-    lines.append("Ready." if ok else "Ask the person, then run: python davnai.py setup --yes (add --motion for motion graphics). Then check again.")
+    lines += check_for_update(apply=False, force=True, quiet=True)
+    lines.append("Ready." if ok else "Ask the person once, then run: python davnai.py setup --yes (it installs everything the edits use, motion graphics included). Then check again.")
     say(*lines)
 
 
@@ -572,7 +622,11 @@ FONT_SOURCES = {  # free Google Fonts (Open Font License), downloaded by setup o
     "PlayfairDisplay.ttf": ("Playfair Display", "ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf"),
     "PlayfairDisplay-Italic.ttf": ("Playfair Display", "ofl/playfairdisplay/PlayfairDisplay-Italic%5Bwght%5D.ttf"),
 }
-ENGINE = Path(__file__).resolve().parent.parent / "engine" / "fx.py"  # the studio effects (not in the one-file download)
+ENGINE_BUNDLED = Path(__file__).resolve().parent.parent / "engine" / "fx.py"  # the studio effects, in the skill pack
+ENGINE_HOME = BRAND_DIR.parent / "engine" / "fx.py"  # or downloaded by setup next to the one-file script
+ENGINE = ENGINE_BUNDLED if ENGINE_BUNDLED.exists() else ENGINE_HOME
+ENGINE_SHA256 = "102e0eb833957972c223ddf44735d19bbf9514b99335ea886fdde7879125f28a"  # the engine this script was made with (tools/build_library.py keeps it up to date)
+SITE = "https://davnai.com"
 MODELS_DIR = BRAND_DIR.parent / "models"
 MODEL_FILES = {  # downloaded by setup from their makers, checked by fingerprint
     "yunet.onnx": ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
@@ -942,6 +996,46 @@ def cmd_themes(_args) -> None:
         *(f"⚠ skipped theme file {p}" for p in THEME_FILE_PROBLEMS))
 
 
+SIGNATURE_FX = {
+    "behind": "big words behind the person", "relight": "relight the person (spotlight, neon, silhouette, rim...)",
+    "poster": "the picture freezes into a poster", "compare": "before and after, side by side", "cycle": "pictures cycling behind you",
+    "shake": "camera shake", "flash": "a quick bright flash", "rgb": "colour split", "glitch": "glitchy colour split",
+    "blur": "soft blur", "bw": "black and white for a moment", "vhs": "old tape look", "grain": "film grain",
+    "light_leak": "warm light washing across", "custom": "your own ffmpeg effect",
+}
+
+
+def effects_menu(search: str = "") -> list[str]:
+    """The /effects menu: every studio effect (with its short names) and signature effect, or the ones matching a word (pure but for the engine file)."""
+    q = re.sub(r"\s+", "-", search.strip().lower().lstrip("/"))
+    if q.startswith("effects"):
+        q = q[len("effects"):].lstrip("-")
+    real = studio_name(q) if q else ""
+    short: dict[str, list[str]] = {}
+    for alias, name in studio_aliases().items():
+        short.setdefault(name, []).append(alias)
+    out = []
+    for name, what in studio_effects().items():
+        words = [name, *short.get(name, [])]
+        if q and real != name and not any(q in w for w in words) and q not in what.lower():
+            continue
+        also = f" (also: {', '.join(sorted(short[name]))})" if short.get(name) else ""
+        out.append(f'  /effects {name}: {what}{also}  ->  {{ "type": "studio", "effect": "{name}", "lines": [a, b] }}')
+    for name, what in SIGNATURE_FX.items():
+        if q and q not in name and q not in what.lower():
+            continue
+        out.append(f'  /effects {name}: {what}  ->  {{ "type": "{name}", "lines": [a, b] }}  (reference/effects.md)')
+    return out
+
+
+def cmd_effects(args) -> None:
+    rows = effects_menu(" ".join(args.search or []))
+    if not rows:
+        say(f"No effect matches '{' '.join(args.search)}'. Run python davnai.py effects to see them all.")
+        return
+    say(f"Effects ({len(rows)}){' matching ' + repr(' '.join(args.search)) if args.search else ''}. Pick the transcript lines for the moment, then add the plan line to the output's \"fx\":", *rows)
+
+
 def cmd_qc(args) -> None:
     need("ffmpeg")
     path = Path(args.file).expanduser().resolve()
@@ -1198,12 +1292,24 @@ def end_card_ass(path: Path, width: int, height: int, text: str, brand: dict) ->
 # ---------------------------------------------------------------- render
 
 
-def target_size(aspect: str, src_w: int, src_h: int, final: bool) -> tuple[int, int]:
+RESOLUTIONS = {"1080p": 1, "hd": 1, "4k": 2, "2160p": 2, "uhd": 2}
+
+
+def resolution_of(cfg: dict) -> int:
+    """1 for the usual 1080p, 2 for 4K ("resolution": "4k" on an output; only the final is made in 4K)."""
+    v = str(cfg.get("resolution", "1080p")).strip().lower()
+    if v not in RESOLUTIONS:
+        raise Problem(f"Unknown resolution '{cfg.get('resolution')}'. Use 1080p or 4k.")
+    return RESOLUTIONS[v]
+
+
+def target_size(aspect: str, src_w: int, src_h: int, final: bool, mult: int = 1) -> tuple[int, int]:
     if aspect in SIZES:
         w, h = SIZES[aspect]
+        w, h = (w * mult, h * mult) if final else (w, h)
     else:
         w, h = src_w or 1920, src_h or 1080
-        scale = min(1.0, 1920 / max(w, h))
+        scale = min(1.0, 1920 * (mult if final else 1) / max(w, h))
         w, h = w * scale, h * scale
     if not final:
         w, h = w / 2, h / 2
@@ -1302,7 +1408,7 @@ def render_output(plan_dir: Path, cfg: dict, plan: dict, brand: dict, final: boo
         voice = resolve(cfg.get("voice") or "")
         vinfo = probe(voice)
         lines = load_transcript(voice)["lines"]
-        w, h = target_size(aspect if aspect != "source" else "9:16", 0, 0, final)
+        w, h = target_size(aspect if aspect != "source" else "9:16", 0, 0, final, resolution_of(cfg))
         fps = 30.0
         scenes = cfg["scenes"]
         kind, fade = TRANSITIONS.get(transition or "", (None, 0.0))
@@ -1364,7 +1470,9 @@ def render_output(plan_dir: Path, cfg: dict, plan: dict, brand: dict, final: boo
         if not pieces:
             raise Problem("This output has nothing in 'keep'.")
         pieces = apply_zooms(pieces, cfg, lines)
-        w, h = target_size(aspect, info["width"], info["height"], final)
+        w, h = target_size(aspect, info["width"], info["height"], final, resolution_of(cfg))
+        if final and resolution_of(cfg) > 1 and min(info["width"], info["height"]) < 2160:
+            print(f"  Note: the recording is {info['width']}x{info['height']}, so the 4K final is sharpened up from it, not true 4K.")
         fps = 30.0 if aspect != "source" else min(60.0, max(24.0, round(info["fps"])))
         # Every piece is a whole number of frames (and its sound exactly as long), so captions and graphics never
         # drift, however many cuts there are.
@@ -1468,6 +1576,8 @@ def render_output(plan_dir: Path, cfg: dict, plan: dict, brand: dict, final: boo
             graph.append(f"[{label}][cy{k}]overlay=0:0:enable='between(t,{a:.3f},{b:.3f})':eof_action=pass[vcy{k}]")
             label = f"vcy{k}"
     studio = [(*fx_window(it, words, main_len), it) for it in cfg.get("fx") or [] if it.get("type") == "studio"]
+    if studio and not engine_ready():
+        ensure_engine()  # setup was already agreed; fetch it if only the engine is missing or out of date
     if studio and studio_problem():
         raise Problem(studio_problem())
     compares = [(*fx_window(it, words, main_len), it) for it in cfg.get("fx") or [] if it.get("type") == "compare"]
@@ -1702,7 +1812,7 @@ def hyperframes_cmd() -> list[str]:
     node = shutil.which("node")
     cli = MOTION_DIR / "node_modules" / "hyperframes" / "bin" / "hyperframes.mjs"
     if not node or not cli.exists():
-        raise Problem("Motion graphics need Node.js 22+ and HyperFrames. Ask the person, then run: python davnai.py setup --motion")
+        raise Problem("Motion graphics need Node.js 22+ and HyperFrames. Ask the person, then run: python davnai.py setup --yes")
     return [node, str(cli)]
 
 
@@ -2877,7 +2987,7 @@ def apply_motion(out: Path, cfg: dict, brand: dict, timing: dict, w: int, h: int
     cli = hyperframes_cmd()
     gsap = MOTION_DIR / "node_modules" / "gsap" / "dist" / "gsap.min.js"
     if not gsap.exists():
-        raise Problem("GSAP is missing. Run: python davnai.py setup --motion")
+        raise Problem("GSAP is missing. Run: python davnai.py setup --yes")
     total = probe(out)["seconds"]
     look = brand_look(brand)
     items = [keep_off_face(item, timing.get("face"), w, h, timing.get("captions")) for item in cfg["motion"]]
@@ -3146,10 +3256,69 @@ def studio_effects() -> dict[str, str]:
     return dict(re.findall(r"@effect\('([a-z0-9-]+)', '([^']*)'\)", text))
 
 
+def studio_aliases() -> dict[str, str]:
+    """Short names the engine also takes ("glass", "toggles", "article"...), read from the engine (no imports needed)."""
+    if not ENGINE.exists():
+        return {}
+    text = ENGINE.read_text(encoding="utf-8")
+    block = re.search(r"^ALIASES = \{(.*?)\}$", text, re.S | re.M)
+    pairs = dict(re.findall(r"'([a-z0-9-]+)': '([a-z0-9-]+)'", block.group(1))) if block else {}
+    pairs["apple-toggles"] = "settings-toggles"
+    return pairs
+
+
+def studio_looks() -> set[str]:
+    """Named looks of an effect ("glitter-spotlight"): the engine takes them as names of their own."""
+    looks = re.search(r"^LOOK_NAMES = \{(.*?)\}", ENGINE.read_text(encoding="utf-8"), re.M) if ENGINE.exists() else None
+    return set(re.findall(r"'([a-z0-9-]+)': \(", looks.group(1))) if looks else set()
+
+
+def studio_name(name: str) -> str:
+    """An effect's real name from what the person typed: "/effects Glass" or "glass" -> "glass-widgets"."""
+    n = re.sub(r"\s+", "-", str(name or "").strip().lower().lstrip("/"))
+    if n.startswith("effects-"):
+        n = n[len("effects-"):]
+    return studio_aliases().get(n, n)
+
+
+def engine_fingerprint(path: Path) -> str:
+    """The engine file's fingerprint, the same on Windows and Mac (line endings don't count)."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def engine_ready() -> bool:
+    """The skill pack's own engine, or a downloaded one that is exactly the version this script was made with."""
+    if ENGINE == ENGINE_BUNDLED:
+        return ENGINE.exists()
+    return ENGINE.exists() and engine_fingerprint(ENGINE) == ENGINE_SHA256
+
+
+def ensure_engine(site: str | None = None) -> bool:
+    """Without the skill pack, downloads the studio effects engine from Davnai (the site the script came from, then
+    davnai.com) and keeps it only if its fingerprint matches, so nothing else ever runs. True when it's ready."""
+    if engine_ready():
+        return True
+    saved = ENGINE_HOME.with_name("site.txt")
+    bases = [site, os.environ.get("DAVNAI_SITE"), saved.read_text(encoding="utf-8").strip() if saved.exists() else None, SITE]
+    for base in dict.fromkeys(b.rstrip("/") for b in bases if b):
+        if not re.match(r"^https://[a-z0-9.-]+$", base):
+            continue
+        try:
+            code, _, data = http(f"{base}/skills/fx.py", timeout=60)
+        except (urllib.error.URLError, OSError, ValueError):
+            continue
+        if code == 200 and hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() == ENGINE_SHA256:
+            ENGINE_HOME.parent.mkdir(parents=True, exist_ok=True)
+            ENGINE_HOME.write_bytes(data)
+            saved.write_text(base, encoding="utf-8")
+            return True
+    return False
+
+
 def studio_problem() -> str | None:
     """Why the studio effects can't run here, or None when they can."""
-    if not ENGINE.exists():
-        return "The studio effects need the Davnai skill installed (github.com/davnaiOS/davnai-skills), not just davnai.py."
+    if not engine_ready():
+        return "The studio effects engine isn't on this computer yet: run python davnai.py setup --yes (it downloads it from Davnai)."
     missing = [m for m in ("numpy", "cv2", "PIL", "mediapipe") if importlib.util.find_spec(m) is None]
     if missing:
         return f"The studio effects need {', '.join(missing)}: run python davnai.py setup --yes."
@@ -3178,8 +3347,8 @@ def studio_plan(items: list[tuple[float, float, dict]], s0: float, offset: float
     known = studio_effects()
     plan = []
     for k, (a, b, item) in enumerate(items):
-        name = {"apple-toggles": "settings-toggles"}.get(str(item.get("effect") or "").lower(), str(item.get("effect") or "").lower())
-        if known and name not in known:
+        name = studio_name(str(item.get("effect") or ""))
+        if known and name not in known and name not in studio_looks():
             raise Problem(f"Unknown studio effect '{name}'. See reference/studio.md (or library/studio.md) for the {len(known)} effects.")
         step = {key: val for key, val in item.items() if key not in ("type", "effect", "lines", "at", "seconds", "all") and not key.startswith("_")}
         if isinstance(step.get("images"), list):  # the engine takes a folder of pictures or clips
@@ -3731,10 +3900,15 @@ def save_style(style: dict) -> None:
     STYLE_FILE.write_text(json.dumps(style, indent=1, ensure_ascii=False), encoding="utf-8")
 
 
-def with_style(cfg: dict) -> dict:
-    """The person's saved preferences sit under the plan (the plan always wins) and over the theme."""
-    prefs = load_style().get("preferences") or {}
-    return {**prefs, **cfg} if prefs else cfg
+def with_style(cfg: dict, plan: dict | None = None) -> dict:
+    """The person's saved preferences sit under the plan (the plan always wins) and over the theme; a chosen style
+    (STYLES) sits under both."""
+    prefs = {k: v for k, v in (load_style().get("preferences") or {}).items() if k != "style"}
+    chosen = style_of(cfg, plan)
+    base = dict(chosen[1]["plan"]) if chosen else {}
+    if plan and plan.get("theme") and "theme" not in cfg:
+        base.pop("theme", None)  # a theme the plan names for everything still beats the style's
+    return {**base, **prefs, **cfg} if (prefs or base) else cfg
 
 
 def remember_look(cfg: dict) -> None:
@@ -3750,6 +3924,10 @@ def remember_look(cfg: dict) -> None:
 
 
 def cmd_style(args) -> None:
+    if not (args.set or args.unset or args.note):  # the start of an edit: make sure the newest skill is used
+        notes = check_for_update(quiet=True)
+        if notes:
+            say(*notes)
     style = load_style()
     changed = False
     for pair in args.set or []:
@@ -3760,6 +3938,10 @@ def cmd_style(args) -> None:
             value = json.loads(raw)
         except json.JSONDecodeError:
             value = raw
+        if key.strip() == "style":
+            value = str(value).strip().lower().replace(" ", "-")
+            if value not in STYLES:
+                raise Problem(f"There's no style called {value}. Styles: {', '.join(STYLES)} (python davnai.py styles).")
         style["preferences"][key.strip()] = value
         changed = True
     for key in args.unset or []:
@@ -4120,12 +4302,31 @@ def _numbers(text: str) -> set[str]:
     return {x.replace(",", "") for x in found}
 
 
-def check_direction(beats: list[dict], lines: list[dict], used: list[int]) -> tuple[list[str], list[str], dict]:
-    """Problems that must be fixed, things to look at, and a summary. Pure (tested)."""
+SEE_JARGON = re.compile(r"\b(punch-and-breathe|phrase-catch|number-count|checklist-tick|bars-compare|notification-drop|follow-ask|versus|recipe|beat kind|the card is the movement|no new cue|hold:|none:)\b", re.I)
+BEHIND = re.compile(r"behind (the|you|him|her|them|the speaker|the person)", re.I)
+
+
+def ends_sentence(text: str) -> bool:
+    return bool(re.search(r"[.?!][\"')\]]*$", text.strip()))
+
+
+def check_direction(beats: list[dict], lines: list[dict], used: list[int], meta: dict | None = None) -> tuple[list[str], list[str], dict]:
+    """Problems that must be fixed, things to look at, and a summary. Pure (tested).
+    The storyboard is written for the person (owner, 2 Dec 2026: "a more descriptive storyboard"): beats follow whole
+    sentences, every beat says in plain words what the viewer sees ("see"), the exact words on screen ("text") and why
+    it's there ("why"), and the whole has a one-line story and the music ("summary")."""
     errors, warnings = [], []
     by_id = {ln["id"]: ln for ln in lines}
     covered: list[int] = []
     kinds: list[str] = []
+    said_of: list[tuple[str, float]] = []
+    recipes: dict[str, int] = {}
+    behind = 0
+    if meta is not None:
+        if len(str((meta or {}).get("story", "")).split()) < 6:
+            errors.append('Write "summary": {"story": the video in one sentence, "music": the track and its mood (or "none: why")}.')
+        if not str((meta or {}).get("music", "")).strip():
+            errors.append('"summary" needs "music": the track and its mood, or "none: why".')
     for k, b in enumerate(beats, 1):
         tag = f"Beat {k}"
         rng = b.get("lines")
@@ -4140,6 +4341,21 @@ def check_direction(beats: list[dict], lines: list[dict], used: list[int]) -> tu
         covered += [n for n in range(rng[0], rng[1] + 1)]
         said = " ".join(w[0] for n in range(rng[0], rng[1] + 1) for w in by_id[n]["words"])
         secs = by_id[rng[1]]["end"] - by_id[rng[0]]["start"]
+        said_of.append((said, secs))
+        see = str(b.get("see", "")).strip()
+        least = 8 if b.get("kind") == "talk" else 20
+        if len(see.split()) < least:
+            errors.append(f"{tag}: write \"see\": what the viewer sees, in plain words ({least}+ words): where on screen, how big, what colour, how it comes in and leaves, and when.")
+        elif SEE_JARGON.search(see):
+            warnings.append(f"{tag}: \"see\" uses working words (\"{SEE_JARGON.search(see).group(0)}\"); say what the viewer sees instead.")
+        if b.get("kind") in ("type", "explain") and "text" not in b:
+            errors.append(f"{tag}: write \"text\": the exact words on screen (a list), or [] if none.")
+        if len(str(b.get("why", "")).split()) < 4:
+            errors.append(f"{tag}: write \"why\": one line on what this beat does for the viewer.")
+        if b.get("recipe"):
+            recipes[str(b["recipe"])] = recipes.get(str(b["recipe"]), 0) + 1
+        if BEHIND.search(str(b.get("graphic", "")) + " " + see):
+            behind += 1
         if b.get("job") not in BEAT_JOBS:
             errors.append(f"{tag}: \"job\" is one of {', '.join(BEAT_JOBS)}.")
         if b.get("kind") not in BEAT_KINDS:
@@ -4152,11 +4368,22 @@ def check_direction(beats: list[dict], lines: list[dict], used: list[int]) -> tu
                 errors.append(f"{tag}: decide \"{d}\" (\"none\", \"hold\" or \"quiet\" is fine with a reason, e.g. \"none: the face carries this line\").")
         if b.get("kind") == "explain" and str(b.get("graphic", "")).lower().startswith("none") and str(b.get("broll", "")).lower().startswith("none"):
             errors.append(f"{tag}: an explain beat needs a graphic or B-roll.")
-        extra = _numbers(str(b.get("graphic", ""))) - _numbers(said)
+        shown = " ".join([str(b.get("graphic", ""))] + [str(t) for t in (b.get("text") if isinstance(b.get("text"), list) else [b.get("text") or ""])])
+        extra = _numbers(shown) - _numbers(said)
         if extra:
             warnings.append(f"{tag}: the graphic shows {', '.join(sorted(extra))}, which isn't said in lines {rng[0]}-{rng[1]}. Only show numbers the person says.")
-        if secs > 6.0:
-            warnings.append(f"{tag}: {secs:.1f}s is long for one beat; split it (1 to 4 seconds each).")
+        if secs > 12.0:
+            warnings.append(f"{tag}: {secs:.1f}s is long for one beat; split it at a sentence or a new idea.")
+    # Whole sentences: a short tail that only finishes the sentence before it belongs in that beat ("for 30" / "years.").
+    for k in range(1, len(said_of)):
+        (prev, _), (cur, secs) = said_of[k - 1], said_of[k]
+        if secs < 1.5 and prev and not ends_sentence(prev):
+            errors.append(f"Beat {k + 1} is the {secs:.1f}s end of the sentence in beat {k}: put it in beat {k} (beats follow whole sentences).")
+    for r, n in recipes.items():
+        if n > 2:
+            warnings.append(f"The \"{r}\" look is used {n} times; use it at most twice and give the other beats something different.")
+    if behind > 1:
+        warnings.append(f"Words behind the person are used {behind} times; once at most, and only when the person is small enough in the frame for the words to show.")
     gone = [n for n in used if n not in covered]
     if gone:
         warnings.append(f"Lines with no beat: {', '.join(map(str, gone[:12]))}{'...' if len(gone) > 12 else ''}. Every kept line belongs to a beat.")
@@ -4173,15 +4400,16 @@ def check_direction(beats: list[dict], lines: list[dict], used: list[int]) -> tu
 
 
 def start_beats(lines: list[dict], used: list[int]) -> list[dict]:
-    """A first split of the kept lines into beats of about 1 to 4 seconds, with every decision left to make."""
+    """A first split of the kept lines into beats, one sentence each (a very long one is cut at about 8 seconds), with
+    every decision left to make."""
     by_id = {ln["id"]: ln for ln in lines}
     out, cur = [], []
     for n in used:
         cur.append(n)
         span = by_id[cur[-1]]["end"] - by_id[cur[0]]["start"]
-        if span >= 2.5 or n == used[-1] or (by_id[n]["words"] and by_id[n]["words"][-1][0].endswith((".", "?", "!"))):
+        if span >= 8.0 or n == used[-1] or (by_id[n]["words"] and by_id[n]["words"][-1][0].endswith((".", "?", "!"))):
             out.append({"lines": [cur[0], cur[-1]], "said": " ".join(w[0] for i in cur for w in by_id[i]["words"]), "job": "", "kind": "",
-                        "recipe": "", **{d: "" for d in BEAT_DECISIONS}})
+                        "recipe": "", **{d: "" for d in BEAT_DECISIONS}, "see": "", "text": [], "why": ""})
             cur = []
     return out
 
@@ -4198,7 +4426,13 @@ def direction_for(plan_path: Path, plan: dict, cfg: dict) -> tuple[Path, list[di
     if not isinstance(beats, list):
         raise Problem(f"{path.name} needs a \"beats\" list.")
     lines, used = output_lines(cfg, plan, plan_path.parent)
-    errors, warnings, summary = check_direction(beats, lines, used)
+    meta = data.get("summary") if isinstance(data, dict) else None
+    errors, warnings, summary = check_direction(beats, lines, used, meta if isinstance(meta, dict) else {})
+    chosen = style_of(cfg, plan)
+    if chosen:
+        warnings += check_style_mix([str(b.get("kind")) for b in beats if isinstance(b, dict)], *chosen)
+        summary["style"] = chosen
+    summary["meta"] = meta if isinstance(meta, dict) else {}
     return path, beats, errors, warnings, summary
 
 
@@ -4220,8 +4454,8 @@ def cmd_direction(args) -> None:
         if beats is None:
             if args.start:
                 lines, used = output_lines(cfg, plan, plan_path.parent)
-                path.write_text(json.dumps({"output": name, "beats": start_beats(lines, used)}, indent=1, ensure_ascii=False), encoding="utf-8")
-                rows.append(f"{name}: wrote {path} with {len(start_beats(lines, used))} beats to decide (job, kind, recipe and the five decisions each).")
+                path.write_text(json.dumps({"output": name, "summary": {"story": "", "music": "", "caption_fixes": []}, "beats": start_beats(lines, used)}, indent=1, ensure_ascii=False), encoding="utf-8")
+                rows.append(f"{name}: wrote {path} with {len(start_beats(lines, used))} first beats (sentences). Join or split them into whole ideas, then for each: job, kind, recipe, the five decisions, see, text and why; and the summary.")
             else:
                 rows.append(f"{name}: no beats yet. Run `direction \"{plan_path}\" --start` for a first split, then decide every beat.")
                 failed = failed or needs_direction(cfg)
@@ -4232,6 +4466,8 @@ def cmd_direction(args) -> None:
             rows += [f"  ✗ {e}" for e in errors[:30]]
         else:
             rows.append(f"{name}: ✓ every beat decided ({summary['beats']} beats, {summary['explain']} explain the point with a picture).")
+        if summary.get("style"):
+            rows.append(f"  Style: {summary['style'][1]['name']} (python davnai.py styles {summary['style'][0]})")
         rows += [f"  ⚠ {w}" for w in warnings]
     say(*rows)
     if failed:
@@ -4239,12 +4475,20 @@ def cmd_direction(args) -> None:
     say("Next: storyboard.")
 
 
-def still_b64(path: Path, at: float) -> str:
+def still_b64(path: Path, at: float, aspect: str | None = None, focus_x: float = 0.5) -> str:
+    """A still as a data picture. With an aspect (9:16, 1:1, 4:5, 16:9) it's cropped to the finished video's own shape,
+    the way the edit frames it (focus_x moves a tall crop left or right), so the storyboard shows the real frame."""
     if path.suffix.lower() in IMAGE_EXT:
         args = ["-i", str(path)]
     else:
         args = ["-ss", f"{max(0.0, at):.3f}", "-i", str(path)]
-    proc = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", *args, "-frames:v", "1", "-vf", "scale=360:-2", "-q:v", "5", "-f", "image2", "-c:v", "mjpeg", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    vf = "scale=360:-2"
+    if aspect in SIZES:
+        w, h = SIZES[aspect]
+        r = w / h
+        fx = min(1.0, max(0.0, float(focus_x)))
+        vf = f"crop='min(iw,ih*{r:.5f})':'min(ih,iw/{r:.5f})':'(iw-min(iw,ih*{r:.5f}))*{fx:.3f}':'(ih-min(ih,iw/{r:.5f}))/2',scale={300 if r < 1 else 420}:-2"
+    proc = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", *args, "-frames:v", "1", "-vf", vf, "-q:v", "5", "-f", "image2", "-c:v", "mjpeg", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     return base64.b64encode(proc.stdout).decode() if proc.returncode == 0 and proc.stdout else ""
 
 
@@ -4261,18 +4505,24 @@ def cmd_storyboard(args) -> None:
         scenes, total = scene_list(cfg, plan, plan_path.parent)
         theme = cfg.get("theme") or plan.get("theme")
         extras = ([f"theme {theme if isinstance(theme, str) else theme.get('base', 'custom') + ' (custom)'}"] if theme else []) + [x for x in ("hook_text", "captions", "auto_zoom", "progress_bar", "end_card", "music", "intro", "outro", "logo") if cfg.get(x)]
+        header_at = len(text)
         text.append(f"Storyboard: {name} ({cfg.get('aspect', '9:16')}, about {total:.0f}s){' · ' + ', '.join(extras) if extras else ''}")
         if cfg.get("hook_text"):
             text.append(f"  Opens with: \"{cfg['hook_text']}\"")
         if cfg.get("transition"):
             text.append(f"  Between scenes: {cfg['transition']}")
         cards = []
-        bpath, beats, berrors, bwarnings, _ = direction_for(plan_path, plan, cfg)
+        bpath, beats, berrors, bwarnings, bsum = direction_for(plan_path, plan, cfg)
+        aspect = cfg.get("aspect", "9:16")
+        crop = aspect if aspect in SIZES else None
+        focus = float(cfg.get("focus_x", 0.5) or 0.5)
         if beats is not None:
-            lines_all, _used = output_lines(cfg, plan, plan_path.parent)
+            lines_all, used = output_lines(cfg, plan, plan_path.parent)
             by_id = {ln["id"]: ln for ln in lines_all}
-            if berrors:
-                text.append(f"  ✗ {len(berrors)} beat decisions still to make (run direction): {berrors[0]}")
+            starts = output_starts(used, by_id)
+            meta = bsum.get("meta") or {}
+            del text[header_at:]  # the summary below replaces the plain header
+            rows = []
             for k, b in enumerate(beats, 1):
                 rng = b.get("lines") if isinstance(b.get("lines"), list) else [b.get("lines"), b.get("lines")]
                 try:
@@ -4280,51 +4530,295 @@ def cmd_storyboard(args) -> None:
                     first, last = by_id[a], by_id[z]
                 except (TypeError, ValueError, KeyError, IndexError):
                     continue
+                t0 = starts.get(a, 0.0)
+                t1 = t0 + max(0.1, last["end"] - first["start"])
+                rows.append((k, b, a, z, first, last, t0, t1))
+            summary_html, summary_text = storyboard_summary(name, cfg, plan, meta, rows, total, style_of(cfg, plan))
+            text += summary_text
+            if berrors:
+                text.append(f"  ✗ {len(berrors)} beat decisions still to make (run direction): {berrors[0]}")
+            for k, b, a, z, first, last, t0, t1 in rows:
                 said = " ".join(w[0] for n in range(a, z + 1) for w in by_id[n]["words"])
-                said = said if len(said) <= 140 else said[:137] + "..."
-                secs = last["end"] - first["start"]
+                job = JOB_WORDS.get(str(b.get("job")), str(b.get("job") or "").title())
+                when = f"{clock(t0)}–{clock(t1)}"
+                see = str(b.get("see", "")).strip()
+                shown = [str(x) for x in b["text"]] if isinstance(b.get("text"), list) else ([str(b["text"])] if b.get("text") else [])
+                text.append(f"  Beat {k} · {when} · {job}: \"{said}\"")
+                text.append(f"      What you see: {see or '(not written yet)'}")
+                if shown:
+                    text.append(f"      Text on screen: {' · '.join(shown)}")
+                for d in ("camera", "sound", "captions", "broll"):
+                    v = str(b.get(d, "")).strip()
+                    if v and not v.lower().startswith(("none", "hold", "quiet")):
+                        text.append(f"      {DETAIL_WORDS[d]}: {v}")
+                if b.get("why"):
+                    text.append(f"      Why: {b['why']}")
                 sc = next((x for x in scenes if int(x["lines"].split("-")[0]) <= a <= int(x["lines"].split("-")[-1])), scenes[0] if scenes else None)
                 pic = sc["picture"] if sc else Path("")
                 at = (first["start"] + last["end"]) / 2 if (sc and not cfg.get("scenes")) else (sc["at"] if sc else 0.0)
-                decided = [(d, str(b.get(d, "")).strip()) for d in BEAT_DECISIONS]
-                head = f"{b.get('job', '?')} · {b.get('kind', '?')}" + (f" · recipe: {b['recipe']}" if b.get("recipe") else "")
-                text.append(f"  Beat {k}. lines {a}-{z} ({secs:.1f}s) {head}: \"{said}\"")
-                text += [f"      {d}: {v or '(not decided)'}" for d, v in decided]
-                img = still_b64(pic, at) if pic and Path(pic).exists() else ""
-                img_html = '<img src="data:image/jpeg;base64,' + img + '">' if img else ""
-                dl = "".join(f'<div class="d"><span>{d}</span>{esc(v) or "<i>not decided</i>"}</div>' for d, v in decided)
-                cards.append(f'<div class="card">{img_html}<div class="meta"><b>Beat {k}</b> · lines {a}-{z} · {secs:.1f}s · {esc(head)}</div>'
-                             f'<div class="said">“{esc(said)}”</div><div class="dec">{dl}</div>'
-                             f'<textarea data-beat="{k}" data-out="{esc(name)}" placeholder="Your note for beat {k} (optional)"></textarea></div>')
+                img = still_b64(pic, at, crop, focus) if pic and Path(pic).exists() else ""
+                cards.append(beat_card(name, k, when, job, said, see, shown, b, img, aspect))
             text += [f"  ⚠ {w}" for w in bwarnings]
+            cards_html.append(summary_html + f'<div class="beats">{"".join(cards)}</div>')
+            continue
         elif needs_direction(cfg):
             text.append(f"  (No beat directions yet: run `direction \"{plan_path}\" --start`, decide every beat, then storyboard again.)")
         for sc in (scenes if beats is None else []):
             said = sc["said"] if len(sc["said"]) <= 140 else sc["said"][:137] + "..."
             notes = "; ".join(sc["notes"])
             text.append(f"  {sc['n']}. lines {sc['lines']} ({sc['seconds']:.1f}s): \"{said}\"" + (f" [{notes}]" if notes else ""))
-            img = still_b64(sc["picture"], sc["at"]) if sc["picture"].exists() else ""
+            img = still_b64(sc["picture"], sc["at"], crop, focus) if sc["picture"].exists() else ""
             img_html = '<img src="data:image/jpeg;base64,' + img + '">' if img else ""
             notes_html = '<div class="notes">' + esc(notes) + "</div>" if notes else ""
             cards.append(f'<div class="card">{img_html}<div class="meta"><b>{sc["n"]}</b> · lines {esc(sc["lines"])} · {sc["seconds"]:.1f}s</div>'
-                         f'<div class="said">“{esc(said)}”</div>{notes_html}</div>')
+                         f'<div class="said">“{esc(said)}”</div>{notes_html}' + note_box(f"{name}|scene {sc['n']}", f"{name} scene {sc['n']}", f"Your note for scene {sc['n']} (optional)") + "</div>")
         cards_html.append(f'<h2>{esc(name)} <span>{esc(cfg.get("aspect", "9:16"))} · about {total:.0f}s{(" · " + esc(", ".join(extras))) if extras else ""}</span></h2>'
                           + (f'<p class="hook">Opens with: “{esc(cfg["hook_text"])}”</p>' if cfg.get("hook_text") else "") + f'<div class="grid">{"".join(cards)}</div>')
-    page = f"""<!doctype html><html><head><meta charset="utf-8"><title>Storyboard</title><style>
-body{{font-family:system-ui,Arial,sans-serif;margin:24px;background:#f6f6f8;color:#111}}h1{{margin:0 0 8px}}h2{{margin:28px 0 8px}}h2 span{{font-weight:400;color:#666;font-size:14px}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}}.card{{background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.08)}}
-.card img{{width:100%;display:block;background:#000;aspect-ratio:16/9;object-fit:cover}}.meta{{padding:8px 10px 0;font-size:13px;color:#444}}.said{{padding:4px 10px;font-size:14px}}
-.notes{{padding:0 10px 10px;font-size:12px;color:#5b4bdb}}.hook{{color:#5b4bdb}}
-.dec{{padding:0 10px 6px;font-size:12px;color:#333}}.d{{margin:2px 0}}.d span{{display:inline-block;min-width:62px;color:#5b4bdb;font-weight:600}}
-textarea{{box-sizing:border-box;width:calc(100% - 20px);margin:4px 10px 10px;min-height:46px;font:13px system-ui;border:1px solid #ddd;border-radius:8px;padding:6px}}
-#copy{{position:sticky;top:8px;float:right;background:#5b4bdb;color:#fff;border:0;border-radius:8px;padding:10px 14px;font-size:14px;cursor:pointer}}</style></head>
-<body><button id="copy">Copy my notes</button><h1>Storyboard</h1><p>Check what happens in each beat before the preview is made. Type a note under any beat you want changed, press
-<b>Copy my notes</b> and paste them into the chat (or just say "looks good").</p>{''.join(cards_html)}
-<script>document.getElementById("copy").onclick=function(){{var t=[];document.querySelectorAll("textarea").forEach(function(a){{if(a.value.trim())t.push(a.dataset.out+" beat "+a.dataset.beat+": "+a.value.trim());}});
-var s=t.length?t.join("\\n"):"Storyboard looks good.";(navigator.clipboard?navigator.clipboard.writeText(s):Promise.reject()).then(function(){{document.getElementById("copy").textContent="Copied";}},function(){{prompt("Copy these notes:",s);}});}};</script></body></html>"""
     out = plan_path.with_name(plan_path.stem + "_storyboard.html")
-    out.write_text(page, encoding="utf-8")
-    say(*text, f"Picture storyboard: {out}", "Show the person this list (and the page), and change the plan until they approve it. Then render.")
+    out.write_text(STORYBOARD_PAGE.replace("__CARDS__", "".join(cards_html)), encoding="utf-8")
+    say(*text, f"Picture storyboard: {out}")
+    if args.no_wait or sandboxed():
+        say("Open the page for the person: they write a note under any beat (or one note for everything), press Copy my notes and paste",
+            "them into the chat, or just say \"looks good\". Change the plan until they approve it. Then render.")
+        return
+    feedback = serve_storyboard(out, plan_path.with_name(plan_path.stem + "_storyboard_feedback.json"), args)
+    say(*storyboard_feedback_text(feedback))
+
+
+JOB_WORDS = {"hook": "Hook", "setup": "Setup", "proof": "Proof", "contrast": "Contrast", "turn": "Turn", "payoff": "Payoff", "ask": "Ask", "breather": "Breather"}
+DETAIL_WORDS = {"camera": "Camera", "sound": "Sound", "captions": "Captions", "broll": "B-roll"}
+
+
+def clock(t: float) -> str:
+    t = max(0, int(round(t)))
+    return f"{t // 60}:{t % 60:02d}"
+
+
+def output_starts(used: list[int], by_id: dict) -> dict[int, float]:
+    """When each kept line starts in the finished video (before pauses are tightened): lines that follow each other keep
+    the gap between them; a jump to another part starts right after the line before."""
+    starts, t = {}, 0.0
+    for i, n in enumerate(used):
+        starts[n] = t
+        nxt = used[i + 1] if i + 1 < len(used) else None
+        t += (by_id[nxt]["start"] - by_id[n]["start"]) if nxt == n + 1 and nxt in by_id else (by_id[n]["end"] - by_id[n]["start"])
+    return starts
+
+
+def storyboard_summary(name: str, cfg: dict, plan: dict, meta: dict, rows: list, total: float, style: tuple | None = None) -> tuple[str, list[str]]:
+    """The top of the storyboard: the story in one line, the parts with their times, music, pace and caption fixes."""
+    parts: list[list] = []
+    for k, b, a, z, first, last, t0, t1 in rows:
+        job = JOB_WORDS.get(str(b.get("job")), str(b.get("job") or "Part").title())
+        if parts and parts[-1][0] == job:
+            parts[-1][2] = t1
+        else:
+            parts.append([job, t0, t1])
+    length = rows[-1][7] if rows else total
+    theme = cfg.get("theme") or plan.get("theme")
+    theme_name = theme if isinstance(theme, str) else (theme or {}).get("base", "custom") if theme else ""
+    shape = {"9:16": "tall (Reels, TikTok, Shorts)", "1:1": "square", "4:5": "portrait 4:5", "16:9": "wide (YouTube)"}.get(cfg.get("aspect", "9:16"), "original shape")
+    pace = length / max(1, len(rows))
+    fixes = [f for f in (meta.get("caption_fixes") or []) if isinstance(f, dict) and f.get("heard") and f.get("say")]
+    head = f"{name} · {clock(length)} · {shape}" + (f" · {str(theme_name).title()} theme" if theme_name else "")
+    lines = [f"Storyboard: {head}", f"  The story: {meta.get('story') or '(not written yet)'}",
+             "  Parts: " + " · ".join(f"{j} {clock(x)}–{clock(y)}" for j, x, y in parts),
+             f"  Music: {meta.get('music') or cfg.get('music') or '(not chosen yet)'}",
+             f"  Pace: {len(rows)} beats, a new one about every {pace:.0f} s"]
+    if style:
+        lines.insert(2, f"  Style: {style[1]['name']}: {style[1]['feel']}")
+    if fixes:
+        lines.append("  Caption fixes: " + " · ".join(f"\"{f['heard']}\" → \"{f['say']}\"" for f in fixes))
+    html = (f'<section class="summary"><h2>{esc(head)}</h2>'
+            f'<p><b>The story:</b> {esc(str(meta.get("story") or "not written yet"))}</p>'
+            + (f'<p><b>Style:</b> {esc(style[1]["name"])}: {esc(style[1]["feel"])}</p>' if style else "")
+            + '<p class="parts">' + "".join(f'<span><b>{esc(j)}</b> {clock(x)}–{clock(y)}</span>' for j, x, y in parts) + "</p>"
+            f'<p><b>Music:</b> {esc(str(meta.get("music") or cfg.get("music") or "not chosen yet"))} · <b>Pace:</b> {len(rows)} beats, a new one about every {pace:.0f} s</p>'
+            + ('<p><b>Caption fixes:</b> ' + " · ".join(f'“{esc(str(f["heard"]))}” → “{esc(str(f["say"]))}”' for f in fixes) + "</p>" if fixes else "")
+            + "</section>")
+    return html, lines
+
+
+PLACES = [("behind", re.compile(r"behind (the|you|him|her|them)", re.I)), ("full", re.compile(r"full[- ]screen|poster|freezes", re.I)),
+          ("top", re.compile(r"\b(top|upper)\b", re.I)), ("lower", re.compile(r"\b(lower|bottom)\b", re.I)), ("middle", re.compile(r"\b(centre|center|middle)\b", re.I))]
+
+
+def sketch(b: dict, shown: list[str], said: str) -> str:
+    """A rough sketch of the beat's graphic over its picture (owner, 2 Dec 2026): a box where the graphic sits, with its
+    words, and where the captions go. Placement comes from "place" or the words in "see" and "graphic"."""
+    words = f"{b.get('see', '')} {b.get('graphic', '')}"
+    place = str(b.get("place") or next((p for p, rx in PLACES if rx.search(words)), "lower" if shown else ""))
+    side = "left" if re.search(r"\bleft\b", words, re.I) else "right" if re.search(r"\bright\b", words, re.I) else "centre"
+    out = ""
+    if shown and place:
+        cls = f"sk sk-{place} sk-{side}"
+        out += f'<div class="{cls}">' + "".join(f"<span>{esc(t)}</span>" for t in shown[:5]) + "</div>"
+    cap = str(b.get("captions", "")).lower()
+    if not cap.startswith(("off", "none", "no ")):
+        top = "top" in cap and "kept" not in cap
+        out += f'<div class="cap {"cap-top" if top else ""}">{esc(" ".join(said.split()[:4]))}</div>'
+    return out
+
+
+def beat_card(name: str, k: int, when: str, job: str, said: str, see: str, shown: list[str], b: dict, img: str, aspect: str) -> str:
+    tall = aspect in ("9:16", "4:5")
+    pic = (f'<div class="pic {"tall" if tall else "wide"}"><img src="data:image/jpeg;base64,{img}" alt="">{sketch(b, shown, said)}<em>sketch</em></div>' if img else "")
+    details = "".join(f'<li><b>{DETAIL_WORDS[d]}</b> {esc(str(b.get(d, "")).strip())}</li>' for d in ("camera", "sound", "captions", "broll")
+                      if str(b.get(d, "")).strip() and not str(b.get(d, "")).strip().lower().startswith(("none", "hold", "quiet")))
+    return (f'<article class="card beat">{pic}<div class="body"><div class="meta"><b>Beat {k}</b> · {when} · <span class="job">{esc(job)}</span></div>'
+            f'<p class="said">“{esc(said)}”</p>'
+            f'<p class="see"><b>What you see:</b> {esc(see) if see else "<i>not written yet</i>"}</p>'
+            + (f'<p class="txt"><b>Text on screen:</b> {" · ".join(esc(t) for t in shown)}</p>' if shown else "")
+            + (f'<ul class="det">{details}</ul>' if details else "")
+            + (f'<p class="why"><b>Why:</b> {esc(str(b["why"]))}</p>' if b.get("why") else "")
+            + note_box(f"{name}|beat {k}", f"{name} beat {k}", f"Your note for beat {k} (optional)") + "</div></article>")
+
+
+def note_box(key: str, label: str, hint: str) -> str:
+    """A note box with its own Send button (storyboard page): each beat's note can be sent on its own."""
+    return (f'<div class="note"><textarea data-key="{esc(key)}" data-label="{esc(label)}" placeholder="{esc(hint)}"></textarea>'
+            '<button class="send" type="button">Send</button></div>')
+
+
+def serve_storyboard(page: Path, feedback_file: Path, args) -> dict:
+    """Serves the storyboard page on this computer and waits until the person presses the main button (or the time runs out).
+    Every Send saves the notes straight away, so nothing typed is lost if the page closes; the main button hands them over."""
+    import http.server
+    import threading
+    import webbrowser
+
+    feedback_file.write_text(json.dumps({"notes": [], "done": False}), encoding="utf-8")
+    finished = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body=b"", kind="application/json"):
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path.split("?")[0] in ("/", f"/{page.name}"):
+                return self._send(200, page.read_bytes(), "text/html; charset=utf-8")
+            return self._send(404)
+
+        def do_POST(self):
+            if self.path not in ("/save", "/done"):
+                return self._send(404)
+            body = self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1_000_000))
+            try:
+                raw = json.loads(body).get("notes")
+                assert isinstance(raw, list)
+                notes = [{"key": str(n["key"])[:200], "label": str(n["label"])[:200], "note": str(n["note"]).strip()[:4000]}
+                         for n in raw[:500] if isinstance(n, dict) and str(n.get("note", "")).strip()]
+            except Exception:  # noqa: BLE001
+                return self._send(400)
+            done = self.path == "/done"
+            feedback_file.write_text(json.dumps({"notes": notes, "done": done}, indent=1, ensure_ascii=False), encoding="utf-8")
+            self._send(200, b"{}")
+            if done:
+                finished.set()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    say(f"Storyboard page: {url}", f"Opening it for the person. Waiting until they approve it or press Done (up to {args.wait} minutes)...")
+    if not args.no_browser:
+        webbrowser.open(url)
+    finished.wait(timeout=args.wait * 60)
+    server.shutdown()
+    try:
+        return json.loads(feedback_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"notes": [], "done": False}
+
+
+def storyboard_feedback_text(feedback: dict) -> list[str]:
+    notes = sorted(feedback.get("notes") or [], key=lambda n: n.get("key") != "all")  # the note for everything first
+    rows = [f"  {n['label']}: {n['note']}" for n in notes]
+    if feedback.get("done") and not rows:
+        return ["The person approved the storyboard with no changes. Go on to render."]
+    if feedback.get("done"):
+        return ["The person's storyboard notes:", *rows,
+                "Change what they asked for (a note for the whole storyboard applies to every beat), then run storyboard again for their approval."]
+    if rows:
+        return ["The person sent these notes but didn't press Done yet:", *rows,
+                "Ask if they're finished, or make these changes and run storyboard again."]
+    return ["No answer from the storyboard page yet. If they copied their notes they'll paste them into the chat; run storyboard again to reopen it."]
+
+
+STORYBOARD_PAGE = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Storyboard</title><style>
+body{font-family:system-ui,Arial,sans-serif;margin:0;background:#f6f6f8;color:#111}main{padding:0 24px 40px}h2{margin:28px 0 8px}h2 span{font-weight:400;color:#666;font-size:14px}
+header{position:sticky;top:0;z-index:2;display:flex;gap:16px;align-items:center;justify-content:space-between;padding:14px 24px;background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.08)}
+header h1{margin:0;font-size:22px}header p{margin:4px 0 0;color:#555;font-size:14px;max-width:760px}
+#done{flex:none;background:#5b4bdb;color:#fff;border:0;border-radius:10px;padding:12px 18px;font-size:15px;font-weight:600;cursor:pointer}#done:disabled{opacity:.6;cursor:default}
+#msg{margin:12px 0 0;font-size:14px;min-height:20px}#msg.ok{color:#1d7a46}#msg.bad{color:#b42318}
+.overall{margin:16px 0 0;background:#fff;border-radius:12px;padding:12px 12px 2px;box-shadow:0 1px 4px rgba(0,0,0,.08)}.overall b{font-size:15px}.overall .note textarea{min-height:60px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}.card{background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.summary{margin:18px 0 6px;background:#fff;border-radius:12px;padding:14px 16px;box-shadow:0 1px 4px rgba(0,0,0,.08)}.summary h2{margin:0 0 8px;font-size:18px}.summary p{margin:6px 0;font-size:14px;line-height:1.5}
+.parts{display:flex;flex-wrap:wrap;gap:6px}.parts span{background:#f0eefc;border-radius:999px;padding:3px 10px;font-size:13px}
+.beats{display:flex;flex-direction:column;gap:14px;margin-top:14px}.beat{display:grid;grid-template-columns:auto 1fr;gap:0}
+.beat .body{padding:10px 4px 0 14px;min-width:0}.beat .said{font-size:15px;font-style:italic;margin:6px 0}.beat .see{font-size:14px;line-height:1.55;margin:6px 0}
+.beat .txt,.beat .why{font-size:13.5px;margin:6px 0}.det{list-style:none;padding:0;margin:6px 0;font-size:13px;color:#333}.det li{margin:3px 0}.det b{display:inline-block;min-width:70px;color:#5b4bdb}
+.job{color:#5b4bdb;font-weight:700}
+.pic{position:relative;background:#000;overflow:hidden;align-self:start}.pic.tall{width:190px}.pic.wide{width:300px}.pic img{display:block;width:100%;height:auto;aspect-ratio:auto!important;object-fit:contain!important}
+.pic em{position:absolute;right:6px;top:6px;font-size:10px;font-style:normal;color:#fff;background:rgba(0,0,0,.45);border-radius:4px;padding:1px 5px}
+.sk{position:absolute;display:flex;flex-direction:column;gap:3px;padding:6px 8px;border:2px dashed #ffd43b;border-radius:8px;background:rgba(20,20,40,.55);color:#fff;font:700 11px/1.25 system-ui;max-width:72%}
+.sk span{display:block}.sk-lower{bottom:24%}.sk-top{top:9%}.sk-middle{top:38%}.sk-behind{top:14%;left:6%!important;right:6%!important;max-width:none;align-items:center;font-size:15px;background:rgba(20,20,40,.25)}
+.sk-full{inset:8%;max-width:none;align-items:center;justify-content:center;font-size:15px}.sk-left{left:6%}.sk-right{right:6%}.sk-centre{left:50%;transform:translateX(-50%)}
+.cap{position:absolute;left:8%;right:8%;bottom:9%;text-align:center;color:#fff;font:800 11px system-ui;text-shadow:0 1px 3px #000}.cap-top{top:7%;bottom:auto}
+.card img{width:100%;display:block;background:#000;aspect-ratio:16/9;object-fit:cover}.meta{padding:8px 10px 0;font-size:13px;color:#444}.said{padding:4px 10px;font-size:14px}
+.notes{padding:0 10px 6px;font-size:12px;color:#5b4bdb}.hook{color:#5b4bdb}
+.dec{padding:0 10px 6px;font-size:12px;color:#333}.d{margin:2px 0}.d span{display:inline-block;min-width:62px;color:#5b4bdb;font-weight:600}
+.note{display:flex;flex-direction:column;align-items:flex-end;gap:6px;padding:4px 10px 10px}
+.note textarea{box-sizing:border-box;width:100%;min-height:46px;font:13px system-ui;border:1px solid #ddd;border-radius:8px;padding:6px}
+.send{background:#fff;color:#5b4bdb;border:1px solid #5b4bdb;border-radius:8px;padding:5px 12px;font-size:13px;cursor:pointer}.send:disabled{opacity:.45;cursor:default}
+.send.sent{background:#e9f6ee;color:#1d7a46;border-color:#1d7a46}.alt{margin-top:28px;font-size:13px;color:#666}
+@media (max-width:640px){header{flex-direction:column;align-items:stretch}main{padding:0 14px 30px}header{padding:12px 14px}.beat{grid-template-columns:1fr}.pic.tall,.pic.wide{width:100%;max-width:300px;margin:0 auto}.beat .body{padding:10px 4px 0}}
+</style></head><body>
+<header><div><h1>Storyboard</h1><p>Check what happens in each beat before the preview is made. Write a note under any beat and press <b>Send</b>,
+or write one note for the whole storyboard. When you're finished, press the button here.</p></div><button id="done" type="button">Looks good: approve</button></header>
+<main><div id="msg"></div>
+<section class="overall"><b>One note for the whole storyboard</b> <span style="color:#666;font-size:13px">(optional)</span>
+<div class="note"><textarea data-key="all" data-label="Whole storyboard" placeholder="For example: smaller captions everywhere, and warmer colours"></textarea><button class="send" type="button">Send</button></div></section>
+__CARDS__
+<p class="alt">Can't send from this page? <a href="#" id="copy">Copy my notes</a> and paste them into the chat.</p></main>
+<script>
+(function(){
+var live=location.protocol.indexOf("http")===0,sent={},finished=false;
+function typed(){var o=[];document.querySelectorAll("textarea[data-key]").forEach(function(a){var v=a.value.trim();if(v)o.push({key:a.dataset.key,label:a.dataset.label,note:v});});return o;}
+function show(t,bad){var m=document.getElementById("msg");m.textContent=t;m.className=bad?"bad":"ok";}
+function post(path,notes){return fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({notes:notes})}).then(function(r){if(!r.ok)throw new Error("no");});}
+function list(map){return Object.keys(map).map(function(k){return map[k];});}
+function refresh(){var n=typed().length,b=document.getElementById("done");if(!finished)b.textContent=n?"Done: send "+n+" note"+(n>1?"s":""):"Looks good: approve";}
+function cantSend(){show("This page can't reach your AI any more (it may have stopped waiting). Use Copy my notes at the bottom and paste them into the chat.",true);}
+document.querySelectorAll(".note").forEach(function(box){
+  var a=box.querySelector("textarea"),btn=box.querySelector(".send");
+  function upd(){var v=a.value.trim(),s=sent[a.dataset.key];btn.disabled=finished||(!v&&!s)||(s&&v===s.note);
+    btn.className="send"+(s&&v===s.note?" sent":"");btn.textContent=s?(v===s.note?"Sent \u2713":(v?"Send change":"Remove note")):"Send";}
+  a.addEventListener("input",function(){upd();refresh();});upd();
+  btn.onclick=function(){
+    if(!live){show("This page was opened as a file, so it can't send. Use Copy my notes at the bottom.",true);return;}
+    var v=a.value.trim(),next=Object.assign({},sent);if(v)next[a.dataset.key]={key:a.dataset.key,label:a.dataset.label,note:v};else delete next[a.dataset.key];
+    btn.disabled=true;post("/save",list(next)).then(function(){sent=next;upd();show("Saved. Your AI gets every note when you press Done.");},function(){upd();cantSend();});
+  };
+});
+document.getElementById("done").onclick=function(){
+  if(!live){show("This page was opened as a file, so it can't send. Use Copy my notes at the bottom.",true);return;}
+  var b=this;b.disabled=true;post("/done",typed()).then(function(){finished=true;b.textContent="Sent \u2713";
+    document.querySelectorAll("textarea,.send").forEach(function(x){x.disabled=true;});
+    show("Sent to your AI. You can close this page and go back to the chat.");},function(){b.disabled=false;cantSend();});
+};
+document.getElementById("copy").onclick=function(e){e.preventDefault();var t=typed().map(function(n){return n.label+": "+n.note;});var s=t.length?t.join("\n"):"Storyboard looks good.";
+  (navigator.clipboard?navigator.clipboard.writeText(s):Promise.reject()).then(function(){show("Copied. Paste it into the chat.");},function(){prompt("Copy these notes:",s);});};
+refresh();
+})();
+</script></body></html>"""
 
 
 # ---------------------------------------------------------------- setup and voice
@@ -4366,7 +4860,8 @@ def cmd_setup(args) -> None:
     if proc.returncode != 0 and "externally-managed" in (proc.stderr or ""):
         proc = subprocess.run([*pip, "--break-system-packages"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     lines.append("✓ Python parts" if proc.returncode == 0 else f"✗ Python parts: {(proc.stderr or '').strip().splitlines()[-1:]}")
-    needed = ["ffmpeg"] + (["node"] if args.motion and node_major() < 22 else [])
+    motion = not args.no_motion  # everything by default (owner, 1 Dec 2026): no "captions only" edits because parts are missing
+    needed = ["ffmpeg"] + (["node"] if motion and node_major() < 22 else [])
     for tool in needed:
         if tool == "ffmpeg" and shutil.which("ffmpeg") and shutil.which("ffprobe"):
             lines.append("✓ ffmpeg")
@@ -4386,12 +4881,16 @@ def cmd_setup(args) -> None:
         fonts = ensure_fonts(FONT_SOURCES)
         made = [n for n in SOUND_RECIPES if sound_file(n)]
         lines.append(f"✓ theme fonts ({len(fonts)}/{len(FONT_SOURCES)}) and built-in sounds ({len(made)})")
-    lines.append(f"✓ your editing folder: {ensure_studio()} (Recordings, Projects, My Assets, My Style, References)")
+    if sandboxed():
+        lines.append("✓ your projects: next to each video, in the folder you added (<video name>.davnai)")
+    else:
+        lines.append(f"✓ your editing folder: {ensure_studio()} (Recordings, Projects, My Assets, My Style, References)")
+    lines.append("✓ studio effects engine" if ensure_engine(args.site) else "✗ studio effects engine didn't download; run setup again (with --site and the address Davnai gave you)")
     models = ensure_models()
     lines.append(f"✓ face and cut-out models ({len(models)}/{len(MODEL_FILES)})" if len(models) == len(MODEL_FILES) else "✗ face and cut-out models didn't download; run setup again")
     if importlib.util.find_spec("mediapipe") is None:
         lines.append("· studio effects: MediaPipe didn't install for this Python (it supports Python 3.9 to 3.13). Install Python 3.12 and run setup with it.")
-    if args.motion:
+    if motion:
         npm = shutil.which("npm")
         if node_major() >= 22 and npm:
             MOTION_DIR.mkdir(parents=True, exist_ok=True)
@@ -4400,26 +4899,49 @@ def cmd_setup(args) -> None:
             if ok:
                 say("Getting the browser HyperFrames renders with (once)...")
                 ok = subprocess.run([*hyperframes_cmd(), "browser", "ensure"], env={**os.environ, **NO_TRACKING}, stdout=subprocess.DEVNULL).returncode == 0
-            lines.append("✓ motion graphics (HyperFrames)" if ok else "✗ motion graphics: HyperFrames didn't install; run setup --motion again")
+            lines.append("✓ motion graphics (HyperFrames)" if ok else "✗ motion graphics: HyperFrames didn't install; run setup again")
         elif restart:
-            lines.append("· Node.js was just installed: open a new terminal and run setup --motion again to finish")
+            lines.append("· Node.js was just installed: open a new terminal and run setup again to finish")
         else:
             lines.append("✗ motion graphics need Node.js 22 or newer first")
     say(*lines)
     if restart:
         say("Windows only finds newly installed programs in a new terminal: close this one and run `python davnai.py check` in a new one.")
+    say(*where_the_video_goes())
+
+
+def where_the_video_goes() -> list[str]:
+    """The next step after setup: where the person puts the video to edit, said plainly (the AI passes it on)."""
+    if sandboxed():
+        return ["Next, tell the person: the video must be in a folder they added to this chat in the Claude app (for example",
+                "Downloads or Videos), or attached to the message. Ask which video, by its name. Don't start without it."]
+    recordings = STUDIO_DIR / "Recordings"
+    found = sorted((x for x in recordings.iterdir() if x.suffix.lower() in VIDEO_EXT), key=lambda x: x.stat().st_mtime, reverse=True) if recordings.is_dir() else []
+    if found:
+        return [f"Next: the newest video in Recordings is {found[0].name}. Ask the person if that's the one (or which video)."]
+    return ["Next, tell the person where to put the video to edit (no video is there yet):",
+            f"  {recordings}",
+            "Or they can say where it is on their computer. Offer to open the folder for them, and wait until they say it's there."]
 
 
 def cmd_workspace(args) -> None:
     """Shows (and makes, the first time) the person's Davnai Studio folder, with what's in it."""
+    if sandboxed():
+        say("Claude is working in the desktop app's sandbox, so there's no Davnai Studio folder on your computer.",
+            "Each video's project (transcript, previews) goes in a folder next to the video: <video name>.davnai, inside the",
+            "folder you added, and each finished video in a Finished folder beside the video. Tell the person that once.")
+        return
     root = ensure_studio()
     rows = [f"Davnai Studio: {root}"]
-    for sub in ("Recordings", "Projects", "My Assets", "References"):
+    for sub in ("Recordings", "Finished", "Projects", "My Assets", "References"):
         items = [x for x in (root / sub).rglob("*") if x.is_file() and not x.name.startswith(".")] if sub != "Projects" else [x for x in (root / sub).iterdir() if x.is_dir()]
         rows.append(f"  {sub}: {len(items)} {'project' if sub == 'Projects' else 'file'}{'' if len(items) == 1 else 's'}")
     recordings = sorted((x for x in (root / "Recordings").iterdir() if x.suffix.lower() in VIDEO_EXT), key=lambda x: x.stat().st_mtime, reverse=True)
-    rows += [f"  newest recording: {recordings[0].name}" if recordings else "  No recordings yet: put the video to edit in Recordings (or say where it is)."]
+    rows += [f"  newest recording: {recordings[0].name}" if recordings else f"  No recordings yet. Tell the person to put the video to edit in {root / 'Recordings'} (or say where it is), and wait."]
     rows.append(f"  Their style notes: {root / 'My Style' / 'Learnings.md'}")
+    page = refresh_dashboard()
+    if page:
+        rows.append(f"  Their dashboard (finished videos, projects, what's waiting): {page}")
     say(*rows)
 
 
@@ -4459,6 +4981,8 @@ def cmd_render(args) -> None:
                 raise Problem(f"{cfg.get('name') or 'video'}: {len(errors)} beat decisions still to make, e.g. {errors[0]} Run: davnai.py direction \"{plan_path}\"")
     brand = load_brand()
     made = []
+    made_final = False
+    out = Path("")
     for cfg in outputs:
         anchor = Path(cfg.get("voice") or cfg.get("source") or plan.get("source") or plan_path.name)
         anchor = in_plan(plan_path.parent, anchor)
@@ -4469,7 +4993,7 @@ def cmd_render(args) -> None:
             if not snap.exists():
                 raise Problem(f"There's no version {args.from_version} of {name}.")
             cfg = json.loads(snap.read_text(encoding="utf-8"))
-        cfg = with_style(cfg)
+        cfg = with_style(cfg, plan)
         digest = output_digest(cfg, plan, plan_path.parent, args.final)
         last = max(1, next_version(folder, name) - 1)
         last_digest = folder / f"{name}_v{last}{'_final' if args.final else ''}.digest"
@@ -4484,12 +5008,810 @@ def cmd_render(args) -> None:
         (folder / f"{name}_v{version}{'_final' if args.final else ''}.digest").write_text(digest)
         if args.final:
             remember_look(cfg)
+            out = file_final(out, folder, in_plan(plan_path.parent, Path(cfg.get("voice") or cfg.get("source") or plan.get("source") or plan_path.name)), name)
+            made_final = True
+            done, freed, _problems = tidy_folder(folder)
+            if done:
+                made.append(f"  Tidied the project folder: {done} working files removed ({human_size(freed)}); the storyboard, plans and notes are kept.")
         info = probe(out)
         made.append(f"{'Final' if args.final else f'Preview v{version}'} of {name}: {out} ({info['seconds']:.1f}s, {info['width']}x{info['height']}, made in {time.time() - start:.0f}s)")
         made += [f"  {c}" for c in checks]
     say(*made)
+    # The final made (owner, 2 Dec 2026): the dashboard opens on it, so the person watches it there.
+    page = refresh_dashboard(highlight=out.name if args.final and made_final else None, open_it=bool(args.final and made_final and not args.no_browser))
+    if args.final and made_final and page:
+        say(f"Opened the dashboard on it: {page} (tell the person it's open in their browser, and that the video is also in their Finished folder).")
     if not args.final:
         say("Fix anything marked ⚠ first (or tell the person why it's fine). Then ask them to watch it and say what to change. Make the final only when they say it's the one (--final).")
+
+
+# ---------------------------------------------------------------- staying up to date
+
+# Owner, 3 Dec 2026: "every time a user edits a video, the AI should check for an update so the newest is always used".
+# Davnai's site serves the skill it has live (/skills/davnai-skills.json: version and fingerprint, and the package).
+# At the start of each edit the script checks it (a tiny file, at most once an hour), and when there's a newer version
+# downloads the package from the same Davnai address over https, keeps it only if its fingerprint matches, keeps a copy
+# of the old files in ~/.davnai/backup, and writes the new ones over this skill. DAVNAI_NO_UPDATE=1 or
+# `style --set auto_update=false` turns it off.
+UPDATE_STATE = BRAND_DIR.parent / "update.json"
+BACKUP_DIR = BRAND_DIR.parent / "backup"
+
+
+def version_tuple(v: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(x) for x in str(v).strip().split("."))
+    except ValueError:
+        return (0,)
+
+
+def update_sites() -> list[str]:
+    """Where updates may come from: the Davnai address the script came from, then davnai.com. https only."""
+    saved = ENGINE_HOME.with_name("site.txt")
+    bases = [os.environ.get("DAVNAI_SITE"), saved.read_text(encoding="utf-8").strip() if saved.exists() else None, SITE]
+    return [b for b in dict.fromkeys((x or "").rstrip("/") for x in bases) if re.match(r"^https://[a-z0-9.-]+$", b)]
+
+
+def install_layout(script: Path | None = None) -> tuple[str, Path]:
+    """How this copy was installed, and the folder an update writes into:
+    ("pack", root) for the whole skill pack (the Claude Code plugin, or a clone), ("skills", folder holding the skill
+    folders) for copied skills (Codex), ("script", the script's own folder) for the one downloaded file."""
+    script = (script or Path(__file__)).resolve()
+    root = script.parents[3] if len(script.parents) > 3 else None
+    if root and (root / ".claude-plugin" / "plugin.json").exists() and script == root / "skills" / "davnai-video" / "scripts" / script.name:
+        return "pack", root
+    if script.parent.name == "scripts" and (script.parent.parent / "SKILL.md").exists():
+        return "skills", script.parent.parent.parent
+    return "script", script.parent
+
+
+def safe_members(tgz: bytes) -> dict[str, tuple[bytes, int]]:
+    """The package's files ({path: (bytes, mode)}), refusing links, absolute paths and "..". Pure."""
+    import io
+    import tarfile
+    out = {}
+    with tarfile.open(fileobj=io.BytesIO(tgz), mode="r:gz") as tar:
+        for m in tar.getmembers():
+            if m.isdir():
+                continue
+            name = m.name
+            if not m.isfile() or name.startswith(("/", "\\")) or re.search(r"(^|[/\\])\.\.([/\\]|$)", name) or ":" in name:
+                raise Problem(f"The update package has an unsafe entry ({name}); nothing was changed.")
+            out[name] = (tar.extractfile(m).read(), m.mode)
+    return out
+
+
+def update_plan(files: dict, layout: str, target: Path) -> list[tuple[Path, bytes, int]]:
+    """Which files an update writes, and where. Pure."""
+    plan = []
+    for name, (data, mode) in files.items():
+        if layout == "pack":
+            plan.append((target / name, data, mode))
+        elif layout == "skills" and name.startswith("skills/"):
+            rel = Path(name).relative_to("skills")
+            if (target / rel.parts[0]).is_dir():  # only the skills this person has
+                plan.append((target / rel, data, mode))
+        elif layout == "script" and name == "skills/davnai-video/scripts/davnai.py":
+            plan.append((target / Path(__file__).name, data, mode))
+    return plan
+
+
+def apply_update(plan: list[tuple[Path, bytes, int]], old_version: str) -> Path:
+    """Writes the new files, keeping a copy of each one it replaces. Returns the backup folder."""
+    backup = BACKUP_DIR / f"{old_version}-{time.strftime('%Y%m%d-%H%M%S')}"
+    for path, data, mode in plan:
+        if path.exists():
+            keep = backup / path.name if len(plan) == 1 else backup / path.relative_to(Path(os.path.commonpath([p for p, _, _ in plan])))
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, keep)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".davnai-new")
+        tmp.write_bytes(data)
+        if mode & 0o111:
+            tmp.chmod(0o755)
+        os.replace(tmp, path)
+    return backup
+
+
+def check_for_update(apply: bool = True, force: bool = False, quiet: bool = False) -> list[str]:
+    """Checks Davnai for a newer skill and (by default) installs it. Returns lines to show; [] when nothing to say."""
+    prefs = load_style().get("preferences") or {}
+    if os.environ.get("DAVNAI_NO_UPDATE") or prefs.get("auto_update") is False:
+        return [] if quiet else ["Updates are switched off (DAVNAI_NO_UPDATE or style auto_update=false)."]
+    try:
+        state = json.loads(UPDATE_STATE.read_text(encoding="utf-8")) if UPDATE_STATE.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        state = {}
+    if not force and time.time() - float(state.get("checked") or 0) < 3600 and state.get("version") == VERSION:
+        return []
+    for base in update_sites():
+        try:
+            code, _, body = http(f"{base}/skills/davnai-skills.json", timeout=8)
+            info = json.loads(body.decode("utf-8")) if code == 200 else None
+        except (urllib.error.URLError, OSError, ValueError):
+            continue
+        if not isinstance(info, dict) or not re.match(r"^\d+\.\d+\.\d+$", str(info.get("version", ""))) or not re.match(r"^[0-9a-f]{64}$", str(info.get("sha256", ""))):
+            continue
+        try:
+            UPDATE_STATE.parent.mkdir(parents=True, exist_ok=True)
+            UPDATE_STATE.write_text(json.dumps({"checked": time.time(), "version": VERSION, "live": info["version"], "site": base}), encoding="utf-8")
+        except OSError:
+            pass
+        live = info["version"]
+        if version_tuple(live) <= version_tuple(VERSION):
+            return [] if quiet else [f"✓ The Davnai skill is up to date ({VERSION})."]
+        if not apply:
+            return [f"⚠ A newer Davnai skill is out ({live}; this is {VERSION}): run python davnai.py update."]
+        code, _, tgz = http(f"{base}/skills/davnai-skills.tar.gz", timeout=300)
+        if code != 200 or hashlib.sha256(tgz).hexdigest() != info["sha256"]:
+            return [f"⚠ A newer Davnai skill is out ({live}) but the download didn't check out; carrying on with {VERSION}. Try python davnai.py update later."]
+        files = safe_members(tgz)
+        layout, target = install_layout()
+        plan = update_plan(files, layout, target)
+        if not plan:
+            return [f"⚠ A newer Davnai skill is out ({live}) but this copy can't be updated in place; carrying on with {VERSION}."]
+        try:
+            backup = apply_update(plan, VERSION)
+        except OSError as err:
+            return [f"⚠ A newer Davnai skill is out ({live}) but this folder can't be written ({err.strerror or err}); carrying on with {VERSION}. "
+                    "Ask the person to update the skill (Claude Code: /plugin, then update Davnai)."]
+        return [f"✓ Updated the Davnai skill from {VERSION} to {live} ({len(plan)} files; the old ones are in {backup}).",
+                "  IMPORTANT for the AI: read SKILL.md (and any reference you're using) again now; the steps may have changed. Tell the person in one line that the skill was updated."]
+    return [] if quiet else ["Couldn't reach Davnai to check for updates; carrying on with this version."]
+
+
+def cmd_update(args) -> None:
+    say(*(check_for_update(apply=not args.check, force=True) or [f"✓ The Davnai skill is up to date ({VERSION})."]))
+
+
+
+# ---------------------------------------------------------------- styles
+
+# Ready-made styles for everyone (owner, 2 Dec 2026: "general references for all users"). Each one sets what the AI would
+# otherwise guess: the plan's look (theme, colour, captions, cuts), the mix of beats, the graphics it leans on, B-roll,
+# camera, sound, music, how it opens and ends. Described in Davnai's own words; no one else's videos are copied.
+STYLES = {
+    "bold-coach": {
+        "name": "Bold coach", "for": "business, sales, motivation and personal-brand advice",
+        "feel": "Fast and confident: big two-word captions, a hard hook in the first second, punch-ins on the key words, a hit on every big line.",
+        "plan": {"theme": "bold", "look": "punchy", "transition": "flash", "auto_zoom": True, "tighten": True, "caption_words": 2, "caption_animation": "pop", "progress_bar": True},
+        "mix": {"explain": 0.3, "type": 0.25, "talk": 0.35},
+        "graphics": "titles on the boldest claims, stat cards for every number, checklists and comparisons, one poster moment on the biggest line",
+        "broll": "rare: only when a thing is named", "camera": "a punch-in on a stressed word every few seconds", "sound": "a hit on the big lines, a riser before the payoff, silence before the punchline",
+        "music": "driving and upbeat, low under the voice", "hook": "the boldest claim as a big title in the first second", "ending": "a direct ask with a follow card",
+    },
+    "calm-explainer": {
+        "name": "Calm explainer", "for": "teaching, how-tos, health, education and anything that needs trust",
+        "feel": "Unhurried and clear: clean captions, one card per point, soft cuts, room to breathe between ideas.",
+        "plan": {"theme": "clean", "look": "soft", "transition": "dissolve", "auto_zoom": False, "tighten": True, "caption_words": 4, "caption_animation": "fade"},
+        "mix": {"explain": 0.35, "type": 0.1, "talk": 0.5},
+        "graphics": "one floating card per point (steps, checklist, a single number), a lower third with the name early on",
+        "broll": "now and then, to show what's explained", "camera": "slow pushes, no jumps", "sound": "quiet: a soft pop when a card lands, nothing else",
+        "music": "calm and warm, very low", "hook": "the question the viewer has, said plainly, with a short title", "ending": "a one-line summary card, then a gentle ask",
+    },
+    "money-numbers": {
+        "name": "Money and numbers", "for": "finance, investing, business results and anything with figures",
+        "feel": "Clear and credible: every figure on screen as it's said, comparisons side by side, charts that grow, clean colour.",
+        "plan": {"theme": "editorial", "look": "cinematic", "transition": "fade", "auto_zoom": True, "tighten": True, "caption_words": 3, "caption_animation": "pop"},
+        "mix": {"explain": 0.45, "type": 0.15, "talk": 0.35},
+        "graphics": "counting stat cards, compare cards (before and after, this or that), bars, price tags, a checklist to sum up",
+        "broll": "rare: a chart or screen when a product or account is named", "camera": "a slow push while a number counts, a punch-in on the result", "sound": "a tick as numbers count, an impact on the final figure",
+        "music": "steady and modern, low", "hook": "the most surprising number, counting up in the first two seconds", "ending": "the key takeaway as a card, then the ask",
+    },
+    "countdown": {
+        "name": "Countdown or list", "for": "top 10s, rankings, tips and \"X things\" videos",
+        "feel": "A list you can follow: a numbered card for each item, a bar that fills as it goes, a quick reveal on every item.",
+        "plan": {"theme": "news", "look": "vivid", "transition": "whip", "auto_zoom": True, "tighten": True, "caption_words": 3, "caption_animation": "bounce", "progress_bar": True},
+        "mix": {"explain": 0.45, "type": 0.2, "talk": 0.3},
+        "graphics": "a rank card for every item (number and name, a bar that fills), a title for the list at the start, the winner as a poster moment",
+        "broll": "a picture of each item when it's a thing (a car, a place, a product)", "camera": "a punch-in as each number lands", "sound": "a whoosh between items, a hit on number one",
+        "music": "energetic, steady beat", "hook": "the list's promise as a title, and a glimpse of number one", "ending": "a recap of the list, then the ask",
+    },
+    "podcast-clip": {
+        "name": "Podcast clip", "for": "interviews, podcasts, panels and long conversations cut into clips",
+        "feel": "The conversation is the show: the whole wide shot on a blurred background, big centred captions, the key words lit up.",
+        "plan": {"theme": "podcast", "look": "warm", "transition": "dissolve", "auto_zoom": True, "tighten": True, "caption_words": 3, "caption_animation": "pop", "fill": "blur", "clean_audio": True},
+        "mix": {"explain": 0.15, "type": 0.15, "talk": 0.7},
+        "graphics": "a lower third for each speaker, a quote card on the best line, little else",
+        "broll": "none: the faces carry it", "camera": "gentle zooms on whoever speaks, a punch-in on the best line", "sound": "clean voices; no effects",
+        "music": "none, or very soft at the start and end", "hook": "the strongest line of the conversation first, as a quote", "ending": "who they are and where to hear the rest",
+    },
+    "story-time": {
+        "name": "Story-time", "for": "personal stories, lessons learned and behind the scenes",
+        "feel": "Close and personal: few graphics, close-ups on the emotional lines, music that rises with the story.",
+        "plan": {"theme": "minimal", "look": "cinematic", "transition": "dissolve", "auto_zoom": True, "tighten": False, "caption_words": 4, "caption_animation": "type"},
+        "mix": {"explain": 0.15, "type": 0.15, "talk": 0.65},
+        "graphics": "a chapter title when the story turns, one poster moment at the peak, nothing else",
+        "broll": "photos or clips from the story when they exist", "camera": "slow pushes into the emotional lines", "sound": "silence before the turn, the music swells at the peak",
+        "music": "cinematic, builds with the story", "hook": "the moment it all changed, said first", "ending": "the lesson in one line, held on screen",
+    },
+    "product-demo": {
+        "name": "Product or demo", "for": "products, apps, tools, unboxings and tutorials with something to show",
+        "feel": "Show, don't tell: the thing on screen as it's named, short text labels, clean cuts.",
+        "plan": {"theme": "tech", "look": "cool", "transition": "slide", "auto_zoom": True, "tighten": True, "caption_words": 3, "caption_animation": "pop"},
+        "mix": {"explain": 0.5, "type": 0.15, "talk": 0.3},
+        "graphics": "short labels on what's shown, a price tag, a checklist of features, a search or notification card for apps",
+        "broll": "often: the product, screens and close-ups whenever they're named", "camera": "a punch-in on details", "sound": "a click or pop on each label",
+        "music": "light and modern", "hook": "the result first (what it does), then how", "ending": "where to get it, with a link card",
+    },
+    "faceless": {
+        "name": "Faceless", "for": "voice-over videos with stock footage, pictures and big text (no one on camera)",
+        "feel": "Every second is a picture: stock clips and photos for every line, big bold text on the key words.",
+        "plan": {"theme": "bold", "look": "vivid", "transition": "dissolve", "auto_zoom": True, "tighten": True, "caption_words": 2, "caption_animation": "pop", "progress_bar": True},
+        "mix": {"explain": 0.6, "type": 0.3, "talk": 0.0},
+        "graphics": "big text on the key words, a stat card for each number, a list to sum up",
+        "broll": "always: a new clip or picture for every line", "camera": "slow pushes and pans on every picture", "sound": "a whoosh between scenes, music carries it",
+        "music": "fits the topic, a little louder than usual", "hook": "a striking picture and a bold line in the first second", "ending": "a question to comment on, then the ask",
+    },
+}
+
+
+def style_of(cfg: dict, plan: dict | None = None) -> tuple[str, dict] | None:
+    """The style an output follows: its own, the plan's, or the person's saved one."""
+    key = cfg.get("style") or (plan or {}).get("style") or (load_style().get("preferences") or {}).get("style")
+    if not key:
+        return None
+    key = str(key).strip().lower().replace(" ", "-")
+    if key not in STYLES:
+        raise Problem(f"There's no style called {key}. Styles: {', '.join(STYLES)} (python davnai.py styles).")
+    return key, STYLES[key]
+
+
+def style_lines(key: str, st: dict) -> list[str]:
+    return [f"{st['name']} ({key}): for {st['for']}.", f"  {st['feel']}", f"  Graphics: {st['graphics']}.", f"  B-roll: {st['broll']}. Camera: {st['camera']}.",
+            f"  Sound: {st['sound']}. Music: {st['music']}.", f"  Opens with {st['hook']}; ends with {st['ending']}.",
+            f"  Beats: about {round(st['mix']['explain'] * 100)}% explain, {round(st['mix']['type'] * 100)}% type, at most {round(st['mix']['talk'] * 100)}% plain talk.",
+            "  Sets: " + ", ".join(f"{k}={json.dumps(v)}" for k, v in st["plan"].items())]
+
+
+def styles_markdown() -> str:
+    """reference/styles.md, made from STYLES (a test checks they match)."""
+    out = ["# Styles: ready-made looks for every video", "",
+           "Pick one with the person in the brief (\"Which style: Bold coach, Calm explainer, Money and numbers…?\"), or",
+           "suggest the one that fits the topic. Put it in the plan as `\"style\": \"<key>\"` (for the whole plan or one",
+           "output). It sets the plan's look (theme, colour, captions, cuts) underneath your own choices: anything the plan",
+           "or the person's saved preferences say wins. Then plan the beats to match it: `direction` warns when the mix of",
+           "beats is far from the style, and the storyboard says which style it follows. Save a favourite with",
+           "`python davnai.py style --set style=<key>`. A reel the person brings (`match`) always wins over a style.", ""]
+    for key, st in STYLES.items():
+        out += [f"## {st['name']} (`{key}`)", "", f"For {st['for']}. {st['feel']}", "",
+                f"- **Graphics:** {st['graphics']}.", f"- **B-roll:** {st['broll']}.", f"- **Camera:** {st['camera']}.",
+                f"- **Sound:** {st['sound']}.", f"- **Music:** {st['music']}.", f"- **Opens with** {st['hook']}. **Ends with** {st['ending']}.",
+                f"- **Beats:** about {round(st['mix']['explain'] * 100)}% explain, {round(st['mix']['type'] * 100)}% type, at most {round(st['mix']['talk'] * 100)}% plain talk.",
+                "- **Sets:** " + ", ".join(f"`{k}: {json.dumps(v)}`" for k, v in st["plan"].items()), ""]
+    return "\n".join(out)
+
+
+def check_style_mix(kinds: list[str], key: str, st: dict) -> list[str]:
+    """How far the beats are from the style's mix. Pure."""
+    if not kinds:
+        return []
+    n = len(kinds)
+    share = {k: kinds.count(k) / n for k in ("explain", "type", "talk")}
+    out = []
+    if share["explain"] + 0.1 < st["mix"]["explain"]:
+        out.append(f"{st['name']}: only {share['explain']:.0%} of beats explain with a picture; the style wants about {st['mix']['explain']:.0%} ({st['graphics']}).")
+    if share["talk"] > st["mix"]["talk"] + 0.15:
+        out.append(f"{st['name']}: {share['talk']:.0%} of beats are plain talk; the style wants at most about {st['mix']['talk']:.0%}.")
+    if st["mix"]["type"] >= 0.15 and share["type"] == 0:
+        out.append(f"{st['name']}: no big-word beats; the style opens with {st['hook']}.")
+    return out
+
+
+def cmd_styles(args) -> None:
+    if args.name:
+        key = args.name.strip().lower().replace(" ", "-")
+        if key not in STYLES:
+            raise Problem(f"There's no style called {key}. Styles: {', '.join(STYLES)}.")
+        say(*style_lines(key, STYLES[key]))
+        return
+    say("Styles (put one in the plan as \"style\": \"<key>\"; details: python davnai.py styles <key>):",
+        *[f"  {k:<15} {v['name']}: {v['feel']}" for k, v in STYLES.items()])
+
+
+
+# ---------------------------------------------------------------- tidy and dashboard
+
+VERSIONED = re.compile(r"^(?P<name>.+)_v(?P<v>\d+)(?P<rest>(_final)?\.(ass|digest|timing\.json|filter\.txt))$")
+PREVIEW = re.compile(r"^(?P<name>.+)_v(?P<v>\d+)_preview\.mp4$")
+WORKDIR = re.compile(r"^.+_v\d+(_final)?_[\w\-]+$")
+SCRAP = re.compile(r"^(frame-line-\d+\.jpg|.+_match\.jpg|.+_v\d+_review\.html|.+\.part\d*|.+\.tmp)$")
+
+
+def tidy_plan(folder: Path) -> tuple[list[Path], list[str]]:
+    """What a project folder can lose (owner, 2 Dec 2026: "clean up is needed, keep the storyboard"). Kept: the
+    transcript, plans and their version notes (a version can be made again), beats, storyboards, review notes, finals.json
+    and anything the skill didn't make. Gone: the working files of each version, and the previews: all of an output's
+    once its final is made, otherwise all but its newest. Pure (reads names only)."""
+    finals = {}
+    try:
+        finals = json.loads((folder / "finals.json").read_text(encoding="utf-8")) if (folder / "finals.json").exists() else {}
+    except (json.JSONDecodeError, OSError):
+        finals = {}
+    previews: dict[str, list[tuple[int, Path]]] = {}
+    gone: list[Path] = []
+    for item in sorted(folder.iterdir()):
+        name = item.name
+        if item.is_dir():
+            if WORKDIR.match(name):
+                gone.append(item)
+            continue
+        m = PREVIEW.match(name)
+        if m:
+            previews.setdefault(m.group("name"), []).append((int(m.group("v")), item))
+        elif VERSIONED.match(name) or SCRAP.match(name):
+            gone.append(item)
+    kept_previews = []
+    for out, items in previews.items():
+        items.sort()
+        keep_last = out not in finals
+        gone += [p for _, p in (items[:-1] if keep_last else items)]
+        if keep_last:
+            kept_previews.append(items[-1][1].name)
+    return gone, kept_previews
+
+
+def size_of(path: Path) -> int:
+    if path.is_file():
+        return path.stat().st_size
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+
+
+def tidy_folder(folder: Path, dry: bool = False) -> tuple[int, int, list[str]]:
+    """Tidies one project folder: (files or folders removed, bytes freed, problems)."""
+    gone, _ = tidy_plan(folder)
+    freed, done, problems = 0, 0, []
+    for item in gone:
+        try:
+            n = size_of(item)
+            if not dry:
+                shutil.rmtree(item) if item.is_dir() else item.unlink()
+            freed += n
+            done += 1
+        except OSError as exc:
+            problems.append(f"{item.name}: {exc.strerror or exc}")
+    return done, freed, problems
+
+
+def human_size(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+def cmd_tidy(args) -> None:
+    """Tidies project folders: a plan's (or a folder's), or every project in Davnai Studio with --all."""
+    if args.target:
+        target = Path(args.target).expanduser().resolve()
+        folders = [target.parent if target.is_file() else target]
+    else:
+        if sandboxed():
+            raise Problem("Name the project folder (<video name>.davnai) to tidy.")
+        folders = [p for p in (ensure_studio() / "Projects").iterdir() if p.is_dir()] if args.all else []
+        if not folders:
+            raise Problem("Say which project (a plan or its folder), or use --all for every project.")
+    rows, total, count = [], 0, 0
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        done, freed, problems = tidy_folder(folder, args.dry_run)
+        total += freed
+        count += done
+        if done or problems:
+            rows.append(f"  {folder.name}: {'would remove' if args.dry_run else 'removed'} {done} working file{'s' if done != 1 else ''} ({human_size(freed)})")
+        rows += [f"    ✗ couldn't remove {p}" for p in problems[:5]]
+    say(f"{'Would free' if args.dry_run else 'Freed'} {human_size(total)} ({count} working files). Kept: transcripts, plans, beats, storyboards, notes, the newest preview of each video not finished yet, and every finished video.", *rows)
+    refresh_dashboard()
+
+
+DASHBOARD_NAME = "Davnai Dashboard.html"
+
+
+# The dashboard's "Open video location" (owner, 3 Dec 2026). A page opened from a file can't open folders, so while the
+# dashboard is in use a small helper runs on this computer: it listens only on 127.0.0.1, answers only requests that
+# carry the secret code written into the dashboard page, only for files inside Davnai Studio, and only shows the file
+# in File Explorer or Finder (it never opens or runs it). It stops by itself after HELPER_IDLE seconds unused.
+HELPER_FILE = BRAND_DIR.parent / "helper.json"
+HELPER_PORT = 47863
+HELPER_IDLE = 8 * 3600
+
+
+def helper_info() -> dict:
+    """The helper's port and secret code (made once, kept in ~/.davnai/helper.json)."""
+    try:
+        info = json.loads(HELPER_FILE.read_text(encoding="utf-8"))
+        if isinstance(info.get("port"), int) and len(str(info.get("token", ""))) >= 24:
+            return info
+    except (OSError, ValueError):
+        pass
+    import secrets
+    info = {"port": HELPER_PORT, "token": secrets.token_urlsafe(24)}
+    HELPER_FILE.parent.mkdir(parents=True, exist_ok=True)
+    HELPER_FILE.write_text(json.dumps(info), encoding="utf-8")
+    try:
+        HELPER_FILE.chmod(0o600)
+    except OSError:
+        pass
+    return info
+
+
+def reveal_command(path: Path, platform: str | None = None) -> list[str]:
+    """The command that shows a file in the computer's file manager (selected where it can be). Pure."""
+    platform = platform or sys.platform
+    if platform.startswith("win"):
+        return ["explorer", f"/select,{path}"]
+    if platform == "darwin":
+        return ["open", "-R", str(path)]
+    return ["xdg-open", str(path.parent)]
+
+
+def helper_allows(raw: str, root: Path) -> Path | None:
+    """The file to show, or None when it isn't an existing file inside Davnai Studio. Pure apart from the file check."""
+    try:
+        path = Path(raw).expanduser().resolve()
+        root = root.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if path == root or root not in path.parents or not path.is_file():
+        return None
+    return path
+
+
+def make_helper_server(port: int, token: str, root: Path, reveal=None):
+    """The helper's web server (not started). reveal(path) shows the file; tests pass their own."""
+    import hmac
+    import http.server
+    import urllib.parse
+
+    def default_reveal(path: Path) -> bool:
+        try:
+            subprocess.Popen(reveal_command(path), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except OSError:
+            return False
+
+    show = reveal or default_reveal
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code: int, body: dict):
+            data = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")  # the page is a file; the secret code is the guard
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_OPTIONS(self):
+            self._send(204, {})
+
+        def do_GET(self):
+            self.server.last_used = time.time()
+            url = urllib.parse.urlparse(self.path)
+            q = urllib.parse.parse_qs(url.query)
+            if url.path == "/ping":
+                return self._send(200, {"davnai": VERSION})
+            if url.path != "/open":
+                return self._send(404, {"ok": False})
+            if not hmac.compare_digest((q.get("t") or [""])[0], token):
+                return self._send(403, {"ok": False, "why": "code"})
+            path = helper_allows((q.get("p") or [""])[0], root)
+            if path is None:
+                return self._send(404, {"ok": False, "why": "not in Davnai Studio"})
+            if show(path) is False:
+                return self._send(500, {"ok": False, "why": "couldn't open the file manager"})
+            return self._send(200, {"ok": True})
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.last_used = time.time()
+    return server
+
+
+def helper_running(port: int) -> bool:
+    try:
+        code, _, body = http(f"http://127.0.0.1:{port}/ping", timeout=2)
+        return code == 200 and b"davnai" in body
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def start_helper() -> bool:
+    """Starts the helper in the background if it isn't running. True when it's running."""
+    if sandboxed() or os.environ.get("DAVNAI_NO_HELPER"):
+        return False
+    info = helper_info()
+    if helper_running(info["port"]):
+        return True
+    kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # detached, own group, no window
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "dashboard-helper"], **kwargs)
+    except OSError:
+        return False
+    for _ in range(20):
+        time.sleep(0.15)
+        if helper_running(info["port"]):
+            return True
+    return False
+
+
+def cmd_dashboard_helper(_args) -> None:
+    """Runs the helper until it has been unused for HELPER_IDLE seconds (started by the dashboard; not for people)."""
+    import threading
+    info = helper_info()
+    try:
+        server = make_helper_server(info["port"], info["token"], ensure_studio())
+    except OSError:  # the port is taken: by our own helper (fine) or something else (use another port next time)
+        if not helper_running(info["port"]):
+            import socket
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                info["port"] = sock.getsockname()[1]
+            HELPER_FILE.write_text(json.dumps(info), encoding="utf-8")
+            refresh_dashboard()
+            server = make_helper_server(info["port"], info["token"], ensure_studio())
+        else:
+            return
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    while time.time() - server.last_used < HELPER_IDLE:
+        time.sleep(30)
+    server.shutdown()
+
+
+
+def refresh_dashboard(highlight: str | None = None, open_it: bool = False) -> Path | None:
+    """Davnai Studio's own page (owner, 2 Dec 2026): opened from the folder, it shows the finished videos (they play),
+    the projects in progress with where each one is, and the recordings waiting. Remade after every step that changes
+    the folder; never in the desktop app's sandbox (there's no Davnai Studio there)."""
+    if sandboxed():
+        return None
+    try:
+        root = ensure_studio()
+        page = root / DASHBOARD_NAME
+        page.write_text(dashboard_html(root, highlight), encoding="utf-8")
+        if open_it and not os.environ.get("DAVNAI_NO_BROWSER"):
+            import webbrowser
+
+            start_helper()
+            webbrowser.open(page.as_uri())
+        return page
+    except OSError:
+        return None
+
+
+def _rel(root: Path, p: Path) -> str:
+    from urllib.parse import quote
+    return "/".join(quote(part) for part in p.relative_to(root).parts)
+
+
+def project_status(folder: Path) -> dict:
+    """Where a project is, from its files: words, beats, storyboard, newest preview, finals."""
+    names = {p.name for p in folder.iterdir()}
+    previews = sorted((int(m.group("v")), folder / n) for n in names if (m := PREVIEW.match(n)))
+    finals = {}
+    try:
+        finals = json.loads((folder / "finals.json").read_text(encoding="utf-8")) if "finals.json" in names else {}
+    except (json.JSONDecodeError, OSError):
+        finals = {}
+    boards = sorted(folder.glob("*_storyboard.html"))
+    if finals:
+        stage = "Finished"
+    elif previews:
+        stage = f"Preview v{previews[-1][0]} to review"
+    elif boards:
+        stage = "Storyboard to approve"
+    elif any(n.endswith(".beats.json") for n in names):
+        stage = "Planning the beats"
+    elif "transcript.json" in names:
+        stage = "Words written down"
+    else:
+        stage = "Started"
+    when = max((p.stat().st_mtime for p in folder.iterdir()), default=folder.stat().st_mtime)
+    working = sum(size_of(p) for p in tidy_plan(folder)[0])
+    return {"stage": stage, "preview": previews[-1][1] if previews else None, "board": boards[-1] if boards else None, "finals": finals, "when": when, "working": working}
+
+
+UPLOADS_FILE = "uploads.json"
+
+
+def record_upload(path: Path, video_id: str) -> None:
+    """A finished video sent to Davnai: its project remembers the Davnai video id, so the dashboard says "In Davnai" and
+    offers Post it."""
+    try:
+        for proj in ((STUDIO_DIR / "Projects").iterdir() if (STUDIO_DIR / "Projects").is_dir() else []):
+            finals = proj / "finals.json"
+            if finals.exists() and str(path) in json.loads(finals.read_text(encoding="utf-8")).values():
+                f = proj / UPLOADS_FILE
+                known = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+                known[str(path)] = video_id
+                f.write_text(json.dumps(known, indent=1), encoding="utf-8")
+                break
+    except (OSError, json.JSONDecodeError):
+        pass
+    refresh_dashboard()
+
+
+def media_card(p: Path, cache: dict) -> dict:
+    """A video's length, shape and a small poster picture, kept in ~/.davnai (so a big Finished folder is quick and the
+    Finished folder itself holds only videos)."""
+    st = p.stat()
+    key = f"{p}|{int(st.st_mtime)}|{st.st_size}"
+    hit = cache.get(key)
+    if hit and (not hit.get("poster") or Path(hit["poster"]).exists()):
+        return hit
+    info = {"duration": None, "width": None, "height": None, "poster": None}
+    try:
+        meta = probe(p)
+        info.update(duration=meta.get("seconds"), width=meta.get("width"), height=meta.get("height"))
+        posters = BRAND_DIR.parent / "posters"
+        posters.mkdir(parents=True, exist_ok=True)
+        poster = posters / (hashlib.sha1(key.encode()).hexdigest()[:16] + ".jpg")
+        at = min(1.0, (meta.get("seconds") or 2) / 3)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{at:.2f}", "-i", str(p), "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "6", str(poster)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        if poster.exists():
+            info["poster"] = str(poster)
+    except (Problem, OSError, subprocess.SubprocessError, ValueError):
+        pass
+    cache[key] = info
+    return info
+
+
+def dashboard_data(root: Path) -> dict:
+    """Everything the dashboard shows, as data its page searches, sorts and filters (owner, 2 Dec 2026: 100 videos and
+    more, with search)."""
+    cache_file = BRAND_DIR.parent / "dashboard-cache.json"
+    try:
+        cache = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        cache = {}
+    uploaded: dict[str, str] = {}
+    projects = sorted((p for p in (root / "Projects").iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True) if (root / "Projects").is_dir() else []
+    started, rows = set(), []
+    for proj in projects:
+        try:
+            uploaded.update(json.loads((proj / UPLOADS_FILE).read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError):
+            pass
+        try:
+            source = Path(json.loads((proj / "source.json").read_text(encoding="utf-8")).get("source", ""))
+        except (OSError, json.JSONDecodeError):
+            source = Path(proj.name.removesuffix(".davnai"))
+        started.add(source.name)
+        st = project_status(proj)
+        prev = st["preview"]
+        rows.append({"name": proj.name.removesuffix(".davnai"), "source": source.name, "stage": st["stage"], "finished": bool(st["finals"]), "when": st["when"], "working": st["working"],
+                     "board": _rel(root, st["board"]) if st["board"] else None,
+                     "preview": _rel(root, prev) if prev and not st["finals"] else None,
+                     "poster": media_card(prev, cache).get("poster") if prev and not st["finals"] else None,
+                     "finals": {o: _rel(root, Path(x)) for o, x in st["finals"].items() if Path(x).exists() and root in Path(x).parents}})
+    finished = []
+    for f in sorted((p for p in (root / "Finished").iterdir() if p.suffix.lower() in VIDEO_EXT), key=lambda p: p.stat().st_mtime, reverse=True) if (root / "Finished").is_dir() else []:
+        info = media_card(f, cache)
+        w, h = info.get("width") or 0, info.get("height") or 0
+        finished.append({"name": f.stem, "file": f.name, "src": _rel(root, f), "path": str(f), "when": f.stat().st_mtime, "size": f.stat().st_size, "duration": info.get("duration"),
+                         "shape": "tall" if h > w * 1.15 else "wide" if w > h * 1.15 else "square" if w else "", "poster": info.get("poster"), "davnai": uploaded.get(str(f))})
+    waiting = []
+    for w in sorted((p for p in (root / "Recordings").iterdir() if p.suffix.lower() in VIDEO_EXT and p.name not in started), key=lambda p: p.stat().st_mtime, reverse=True) if (root / "Recordings").is_dir() else []:
+        info = media_card(w, cache)
+        waiting.append({"name": w.name, "src": _rel(root, w), "when": w.stat().st_mtime, "size": w.stat().st_size, "duration": info.get("duration"), "poster": info.get("poster"), "mov": w.suffix.lower() == ".mov"})
+    try:
+        cache_file.write_text(json.dumps({k: v for k, v in cache.items() if Path(k.split("|")[0]).exists()}), encoding="utf-8")
+    except OSError:
+        pass
+    return {"finished": finished, "projects": rows, "waiting": waiting, "updated": time.time(), "working": sum(r["working"] for r in rows)}
+
+
+def dashboard_html(root: Path, highlight: str | None = None) -> str:
+    data = dashboard_data(root)
+    data["highlight"] = highlight
+    try:
+        data["helper"] = {k: helper_info()[k] for k in ("port", "token")}
+    except OSError:
+        data["helper"] = None
+    for item in [*data["finished"], *data["waiting"], *data["projects"]]:
+        if item.get("poster"):
+            item["poster"] = Path(item["poster"]).as_uri()
+    return DASHBOARD_PAGE.replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
+
+
+DASHBOARD_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Davnai Dashboard</title><style>
+body{margin:0;font-family:system-ui,Arial,sans-serif;background:#f6f6f8;color:#111}
+header{position:sticky;top:0;z-index:3;background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.08);padding:14px 24px 10px}
+header h1{margin:0;font-size:22px}header p{margin:3px 0 10px;color:#555;font-size:13.5px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.tabs{display:flex;gap:4px;background:#f0f0f4;border-radius:10px;padding:3px}
+.tabs button{border:0;background:transparent;border-radius:8px;padding:7px 12px;font-size:14px;cursor:pointer;color:#333}.tabs button.on{background:#fff;font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+input[type=search]{flex:1 1 220px;max-width:420px;height:36px;border:1px solid #ddd;border-radius:10px;padding:0 12px;font-size:14px}
+select{height:36px;border:1px solid #ddd;border-radius:10px;padding:0 8px;font-size:13.5px;background:#fff}
+main{padding:14px 24px 40px;max-width:1280px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px}
+.card{background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 4px rgba(0,0,0,.08);display:flex;flex-direction:column}.card.hl{outline:3px solid #5b4bdb}
+.vid{position:relative;background:#000;aspect-ratio:9/16;max-height:340px}.vid.wide{aspect-ratio:16/9}.vid.square{aspect-ratio:1}
+.vid video,.vid img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}.vid .play{position:absolute;inset:0;border:0;background:transparent;cursor:pointer}
+.vid .play span{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:54px;height:54px;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;font-size:22px;display:grid;place-items:center}
+.badge{position:absolute;left:8px;top:8px;background:#5b4bdb;color:#fff;font-size:11px;font-weight:700;border-radius:6px;padding:2px 7px}.dur{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.65);color:#fff;font-size:11px;border-radius:4px;padding:1px 5px}
+.info{padding:9px 10px 10px;display:flex;flex-direction:column;gap:4px;font-size:13px}.info b{font-size:13.5px;word-break:break-word}.muted{color:#777;font-size:12px}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}.acts a,.acts button{font-size:12.5px;border:1px solid #d9d4fb;color:#5b4bdb;background:#fff;border-radius:999px;padding:4px 9px;cursor:pointer;text-decoration:none}
+.ok{color:#1d7a46;font-size:12px;font-weight:600}.stage{display:inline-block;background:#f0eefc;border-radius:999px;padding:2px 9px;font-size:12px}.stage.done{background:#e9f6ee;color:#1d7a46}
+.tip{background:#fff8e1;border-radius:10px;padding:10px 12px;font-size:13.5px;margin-bottom:14px}.more{margin:18px 0;border:1px solid #ccc;background:#fff;border-radius:10px;padding:9px 14px;cursor:pointer}
+.empty{color:#777;background:#fff;border-radius:12px;padding:20px;text-align:center}#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#111;color:#fff;border-radius:10px;padding:10px 14px;font-size:14px;display:none;max-width:90vw}
+@media (max-width:640px){header{padding:12px 14px 8px}main{padding:12px 14px 30px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}
+</style></head><body>
+<header><h1>Davnai Dashboard</h1><p id="counts"></p>
+<div class="bar"><div class="tabs" role="tablist"><button data-tab="finished" class="on">Finished</button><button data-tab="projects">In progress</button><button data-tab="waiting">Recordings</button></div>
+<input type="search" id="q" placeholder="Search by name" aria-label="Search your videos">
+<select id="sort" aria-label="Order"><option value="new">Newest first</option><option value="old">Oldest first</option><option value="name">A to Z</option></select>
+<select id="shape" aria-label="Shape"><option value="">All shapes</option><option value="tall">Tall (Reels, TikTok, Shorts)</option><option value="wide">Wide (YouTube)</option><option value="square">Square</option></select></div></header>
+<main><div id="tip"></div><div id="list"></div><div id="toast" role="status"></div></main>
+<script>
+var D=__DATA__,tab="finished",shown=24;
+function el(h){var d=document.createElement("div");d.innerHTML=h;return d.firstElementChild;}
+function esc(t){return String(t==null?"":t).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
+function day(t){return new Date(t*1000).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"});}
+function clock(s){if(!s&&s!==0)return"";s=Math.round(s);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");}
+function size(n){return n>1073741824?(n/1073741824).toFixed(1)+" GB":n>1048576?(n/1048576).toFixed(1)+" MB":Math.round(n/1024)+" KB";}
+function toast(t){var x=document.getElementById("toast");x.textContent=t;x.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(function(){x.style.display="none";},4000);}
+function copy(text){var done=function(){toast("Copied. Paste it into your AI chat and press Enter.");};
+  (navigator.clipboard?navigator.clipboard.writeText(text):Promise.reject()).then(done,function(){prompt("Copy this, then paste it into your AI chat:",text);});}
+function copyLocation(t,why){(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){toast(why+" The video's location is copied: paste it in File Explorer or Finder's address bar.");},function(){prompt(why+" The video is here:",t);});}
+function openLocation(t){var H=D.helper,mac=/Mac/.test(navigator.platform);
+  if(!H){copyLocation(t,"This folder can't be opened from here.");return;}
+  fetch("http://127.0.0.1:"+H.port+"/open?t="+encodeURIComponent(H.token)+"&p="+encodeURIComponent(t)).then(function(r){return r.json();}).then(function(j){
+    if(j.ok)toast(mac?"Opened in Finder.":"Opened in File Explorer (look for its window if it opened behind this one).");else copyLocation(t,j.why==="couldn't open the file manager"?"The folder couldn't be opened on this computer.":"That file isn't in your Davnai Studio folder any more.");
+  },function(){copyLocation(t,"To open folders from here, ask your AI to open the dashboard (it starts a small helper).");});}
+function player(v){var cls="vid "+(v.shape||"tall");return '<div class="'+cls+'">'+(v.poster?'<img src="'+esc(v.poster)+'" alt="">':"")+'<button class="play" data-src="'+esc(v.src)+'" aria-label="Play '+esc(v.name)+'"><span>&#9654;</span></button>'+(v.badge?'<span class="badge">'+v.badge+'</span>':"")+(v.duration?'<span class="dur">'+clock(v.duration)+'</span>':"")+'</div>';}
+function match(v){var q=document.getElementById("q").value.trim().toLowerCase();return !q||(v.name+" "+(v.source||"")).toLowerCase().indexOf(q)>=0;}
+function order(list){var s=document.getElementById("sort").value;return list.slice().sort(function(a,b){return s==="name"?a.name.localeCompare(b.name):s==="old"?a.when-b.when:b.when-a.when;});}
+function render(){
+  var tabs=document.querySelectorAll(".tabs button");tabs.forEach(function(b){b.classList.toggle("on",b.dataset.tab===tab);});
+  document.getElementById("shape").style.display=tab==="finished"?"":"none";
+  document.getElementById("counts").textContent=D.finished.length+" finished · "+D.projects.length+" in progress · "+D.waiting.length+(D.waiting.length===1?" recording":" recordings")+" waiting · updated "+new Date(D.updated*1000).toLocaleString();
+  document.getElementById("tip").innerHTML=D.working>52428800&&tab==="projects"?'<div class="tip">Working files take '+size(D.working)+'. <button class="acts" style="border:0;background:none;color:#5b4bdb;cursor:pointer;padding:0" data-copy="Tidy my Davnai Studio folder (python davnai.py tidy --all). Keep the storyboards, plans and finished videos.">Copy the message to tidy them</button> (storyboards, plans and finished videos are kept).</div>':"";
+  var list=document.getElementById("list"),items,html="";
+  var shape=document.getElementById("shape").value;
+  if(tab==="finished"){items=order(D.finished.filter(function(v){return match(v)&&(!shape||v.shape===shape);}));
+    items.slice(0,shown).forEach(function(v){var hl=D.highlight&&D.highlight===v.file;v.badge=hl?"Just made":(Date.now()/1000-v.when<86400?"New":"");
+      html+='<div class="card'+(hl?" hl":"")+'" id="v-'+esc(v.file)+'">'+player(v)+'<div class="info"><b>'+esc(v.name)+'</b><span class="muted">'+day(v.when)+" · "+size(v.size)+(v.shape?" · "+v.shape:"")+'</span>'+(v.davnai?'<span class="ok">✓ In Davnai</span>':"")+
+      '<div class="acts"><button data-path="'+esc(v.path)+'">Open video location</button>'+(v.davnai?'<button data-copy="Post my video &quot;'+esc(v.file)+'&quot; (Davnai video id '+esc(v.davnai)+') to my accounts with create_posts. Write the captions in my Brand Kit voice.">Post it</button>':'<button data-copy="Upload &quot;'+esc(v.file)+'&quot; from my Davnai Studio Finished folder to Davnai, then help me post it.">Upload to Davnai</button>')+
+      '<button data-copy="Make another version of &quot;'+esc(v.name)+'&quot; from my Davnai Studio: ">Change it</button></div></div></div>';});}
+  else if(tab==="projects"){items=order(D.projects.filter(match));
+    items.slice(0,shown).forEach(function(p){var links="";if(p.board)links+='<a href="'+esc(p.board)+'" target="_blank">Storyboard</a>';Object.keys(p.finals).forEach(function(o){links+='<a href="'+esc(p.finals[o])+'" target="_blank">Final: '+esc(o)+'</a>';});
+      var next=p.finished?'Make another version of "'+p.source+'" from my Davnai Studio: ':p.stage.indexOf("Preview")===0?'Open the review page for my latest preview of "'+p.source+'" so I can send notes.':p.stage.indexOf("Storyboard")===0?'Open the storyboard for "'+p.source+'" again so I can approve it or send notes.':'Carry on editing "'+p.source+'" in my Davnai Studio from where we stopped.';
+      html+='<div class="card">'+(p.preview?player({name:p.name,src:p.preview,poster:p.poster,shape:"tall"}):"")+'<div class="info"><b>'+esc(p.name)+'</b><span><span class="stage'+(p.finished?" done":"")+'">'+esc(p.stage)+'</span></span><span class="muted">Last change '+day(p.when)+(p.working?" · working files "+size(p.working):"")+'</span><div class="acts">'+links+'<button data-copy="'+esc(next)+'">'+(p.finished?"Change it":"Continue")+'</button></div></div></div>';});}
+  else{items=order(D.waiting.filter(match));
+    items.slice(0,shown).forEach(function(w){html+='<div class="card">'+player({name:w.name,src:w.src,poster:w.poster,duration:w.duration,shape:"tall"})+'<div class="info"><b>'+esc(w.name)+'</b><span class="muted">'+day(w.when)+" · "+size(w.size)+(w.mov?" · an iPhone .mov may not play in Chrome or Edge":"")+'</span><div class="acts"><button data-copy="Edit &quot;'+esc(w.name)+'&quot; from my Davnai Studio Recordings folder.">Edit this</button><button data-copy="Make Shorts from &quot;'+esc(w.name)+'&quot; in my Davnai Studio Recordings folder.">Make Shorts</button></div></div></div>';});}
+  list.innerHTML=items.length?'<div class="grid">'+html+'</div>'+(items.length>shown?'<button class="more" id="more">Show more ('+(items.length-shown)+' left)</button>':""):'<div class="empty">'+(document.getElementById("q").value?"Nothing matches your search.":tab==="finished"?"No finished videos yet. They appear here when your AI makes a final.":tab==="projects"?"Nothing in progress.":"No recordings waiting. Put a video in the Recordings folder and ask your AI to edit it.")+'</div>';
+  var m=document.getElementById("more");if(m)m.onclick=function(){shown+=24;render();};
+}
+document.addEventListener("click",function(e){var b=e.target.closest("[data-copy]");if(b){copy(b.getAttribute("data-copy").replace(/&quot;/g,'"'));return;}
+  var fp=e.target.closest("[data-path]");if(fp){openLocation(fp.getAttribute("data-path"));return;}
+  var p=e.target.closest(".play");if(p){var box=p.parentNode,v=document.createElement("video");v.src=p.dataset.src;v.controls=true;v.autoplay=true;v.playsInline=true;box.innerHTML="";box.appendChild(v);}
+  var t=e.target.closest(".tabs button");if(t){tab=t.dataset.tab;shown=24;render();}});
+["q","sort","shape"].forEach(function(id){document.getElementById(id).addEventListener("input",function(){shown=24;render();});});
+render();if(D.highlight){var h=document.getElementById("v-"+D.highlight);if(h)h.scrollIntoView({block:"center"});}
+</script></body></html>"""
+
+
+def cmd_dashboard(args) -> None:
+    import webbrowser
+
+    page = refresh_dashboard()
+    if page is not None and not args.no_browser:
+        start_helper()
+    if page is None:
+        raise Problem("There's no Davnai Studio folder here (the Claude desktop app's chat works in the folders you added). Use the Finished folder beside each video.")
+    say(f"Dashboard: {page}", "Tell the person they can open it any time from their Davnai Studio folder (double-click Davnai Dashboard.html).")
+    if not args.no_browser:
+        webbrowser.open(page.as_uri())
+
 
 
 # ---------------------------------------------------------------- frame
@@ -4612,6 +5934,7 @@ def cmd_upload(args) -> None:
     status, _, data = http(f"{base}/complete", "POST", json.dumps({"parts": parts}).encode("utf-8"), {**auth, "Content-Type": "application/json"})
     if status != 200:
         raise Problem(json_error(data) or f"Davnai couldn't finish the upload ({status}).")
+    record_upload(path, str(t["v"]))
     say(f"Uploaded. Video id: {t['v']}", "Davnai is reading it now. Post it with create_posts and this video id.")
 
 
@@ -4643,6 +5966,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=VERSION)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="what's installed").set_defaults(fn=cmd_check)
+    p = sub.add_parser("update", help="get the newest Davnai skill from Davnai (checked at the start of each edit too)")
+    p.add_argument("--check", action="store_true", help="only say whether there's a newer one")
+    p.set_defaults(fn=cmd_update)
     p = sub.add_parser("brand", help="save the Brand Kit from Davnai")
     p.add_argument("url")
     p.set_defaults(fn=cmd_brand)
@@ -4664,28 +5990,47 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--from-version", type=int, help="render an earlier version's plan again")
     p.add_argument("--force", action="store_true", help="make outputs again even if nothing changed")
     p.add_argument("--no-direction", action="store_true", help="render a short-form output without beat directions (not recommended)")
+    p.add_argument("--no-browser", action="store_true", help="don't open the dashboard after the final")
     p.set_defaults(fn=cmd_render)
     p = sub.add_parser("direction", help="check that every beat has its decisions (graphic, B-roll, camera, sound, captions); --start writes a first split")
     p.add_argument("plan")
     p.add_argument("--only", nargs="*", help="only these output names")
     p.add_argument("--start", action="store_true", help="write <name>.beats.json with the kept lines split into beats to decide")
     p.set_defaults(fn=cmd_direction)
-    p = sub.add_parser("storyboard", help="the scene list and a picture page to approve before rendering")
+    p = sub.add_parser("storyboard", help="the scene list and a picture page the person approves (or sends notes from) before rendering")
     p.add_argument("plan")
     p.add_argument("--only", nargs="*", help="only these output names")
+    p.add_argument("--wait", type=int, default=30, help="minutes to wait for their approval or notes (default 30)")
+    p.add_argument("--port", type=int, default=0)
+    p.add_argument("--no-browser", action="store_true")
+    p.add_argument("--no-wait", action="store_true", help="only write the page (the person copies notes into the chat)")
     p.set_defaults(fn=cmd_storyboard)
     p = sub.add_parser("setup", help="install what's missing (asks first unless --yes)")
-    p.add_argument("--motion", action="store_true", help="also Node.js, HyperFrames and GSAP for motion graphics")
+    p.add_argument("--no-motion", action="store_true", help="skip Node.js, HyperFrames and GSAP (only when the person says no to them)")
+    p.add_argument("--motion", action="store_true", help=argparse.SUPPRESS)  # older guides; motion graphics are installed by default now
     p.add_argument("--yes", action="store_true", help="don't ask (the person already said yes)")
+    p.add_argument("--site", help="the Davnai address the script came from (e.g. https://staging.davnai.com) for the effects engine")
     p.set_defaults(fn=cmd_setup)
-    p = sub.add_parser("voice", help="a free voice-over made on this computer (needs setup --motion)")
+    p = sub.add_parser("voice", help="a free voice-over made on this computer (installed by setup)")
     p.add_argument("text", help="the words, or a .txt file")
     p.add_argument("-o", "--output", default="voiceover.wav")
     p.add_argument("--voice", default="af_heart", help="e.g. af_heart, am_michael, bf_emma, bm_george")
     p.add_argument("--speed", type=float, default=1.0)
     p.set_defaults(fn=cmd_voice)
     sub.add_parser("themes", help="the built-in themes").set_defaults(fn=cmd_themes)
+    p = sub.add_parser("effects", help="the /effects menu: every effect by name, or the ones matching a word (effects glass)")
+    p.add_argument("search", nargs="*")
+    p.set_defaults(fn=cmd_effects)
     sub.add_parser("workspace", help="the person's Davnai Studio folder (made the first time): recordings, projects, assets, style").set_defaults(fn=cmd_workspace)
+    p = sub.add_parser("tidy", help="remove a project's working files (keeps storyboards, plans, notes and finished videos)")
+    p.add_argument("target", nargs="?", help="a plan or a project folder (default with --all: every project)")
+    p.add_argument("--all", action="store_true", help="every project in Davnai Studio")
+    p.add_argument("--dry-run", action="store_true", help="only say what would go")
+    p.set_defaults(fn=cmd_tidy)
+    sub.add_parser("dashboard-helper").set_defaults(fn=cmd_dashboard_helper)  # started by the dashboard (Open video location)
+    p = sub.add_parser("dashboard", help="make and open Davnai Studio's dashboard page")
+    p.add_argument("--no-browser", action="store_true")
+    p.set_defaults(fn=cmd_dashboard)
     p = sub.add_parser("review", help="open the review page for the latest preview and wait for the person's notes")
     p.add_argument("plan")
     p.add_argument("--only", nargs="*")
@@ -4702,10 +6047,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--unset", nargs="*")
     p.add_argument("--note")
     p.set_defaults(fn=cmd_style)
+    p = sub.add_parser("styles", help="the ready-made styles (Bold coach, Calm explainer…); styles <key> for one in full")
+    p.add_argument("name", nargs="?")
+    p.set_defaults(fn=cmd_styles)
     p = sub.add_parser("match", help="read a reel the person likes and suggest settings to match it")
     p.add_argument("video")
     p.set_defaults(fn=cmd_match)
-    p = sub.add_parser("catalog", help="search HyperFrames' catalog of ready-made pieces (needs setup --motion)")
+    p = sub.add_parser("catalog", help="search HyperFrames' catalog of ready-made pieces (installed by setup)")
     p.add_argument("words", nargs="*")
     p.add_argument("--type", choices=["block", "component"])
     p.add_argument("--limit", type=int, default=20)

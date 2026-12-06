@@ -2,6 +2,8 @@
 
 Retro: chunky letters, offset shadows, warm faded colour and film grain.
 
+<a href="../../gallery/themes/retro.mp4"><img src="../../gallery/themes/retro.jpg" width="220" alt="themes/retro"></a>
+
 | | |
 |---|---|
 | Fonts | captions Bungee, titles Bungee |

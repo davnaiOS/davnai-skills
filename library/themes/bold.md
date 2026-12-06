@@ -2,6 +2,8 @@
 
 Loud and punchy: big uppercase words, hard shadows, flashes and zooms. For hooks and fast talkers.
 
+<a href="../../gallery/themes/bold.mp4"><img src="../../gallery/themes/bold.jpg" width="220" alt="themes/bold"></a>
+
 | | |
 |---|---|
 | Fonts | captions Anton, titles Anton |

@@ -2,6 +2,8 @@
 
 Quiet and simple: small captions at the top, plain cuts, no boxes.
 
+<a href="../../gallery/themes/minimal.mp4"><img src="../../gallery/themes/minimal.jpg" width="220" alt="themes/minimal"></a>
+
 | | |
 |---|---|
 | Fonts | captions Poppins Medium, titles Poppins |

@@ -1,8 +1,8 @@
 {
   "name": "davnai",
   "displayName": "Davnai",
-  "version": "3.0.0",
-  "description": "Edit videos on your own computer with your own AI the Davnai way (Shorts, 12 themes, motion graphics, effects, review page), write posts in your voice, and post everywhere with Davnai.",
+  "version": "3.7.0",
+  "description": "Davnai Studio and Davnai Autopilot in your AI app. Studio: edit videos on your own computer (Shorts, 12 themes, 54 effects with /effects, 4K) and write posts in your voice. Autopilot: publish everywhere and run comment-to-DM and keyword automations, replies and broadcasts with Davnai.",
   "author": {
     "name": "Davnai",
     "url": "https://davnai.com"
@@ -16,6 +16,9 @@
     "captions",
     "ffmpeg",
     "social-media",
+    "automation",
+    "comment-to-dm",
+    "instagram",
     "davnai"
   ]
 }

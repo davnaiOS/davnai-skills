@@ -2,6 +2,8 @@
 
 A short handheld shake.
 
+<a href="../../gallery/effects/shake.mp4"><img src="../../gallery/effects/shake.jpg" width="220" alt="effects/shake"></a>
+
 **Use it for:** Impact moments, punchlines, surprises.
 
 **In the plan** (inside `"fx": [...]`):

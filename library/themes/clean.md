@@ -2,6 +2,8 @@
 
 Friendly and modern: rounded brand-colour boxes, soft shadows, gentle pops.
 
+<a href="../../gallery/themes/clean.mp4"><img src="../../gallery/themes/clean.jpg" width="220" alt="themes/clean"></a>
+
 | | |
 |---|---|
 | Fonts | captions Poppins, titles Poppins ExtraBold |

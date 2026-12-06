@@ -2,6 +2,8 @@
 
 An HTML fragment your AI writes, animated with GSAP.
 
+<a href="../../gallery/motion/custom.mp4"><img src="../../gallery/motion/custom.jpg" width="220" alt="motion/custom"></a>
+
 **In the plan** (inside `"motion": [...]`):
 
 ```json

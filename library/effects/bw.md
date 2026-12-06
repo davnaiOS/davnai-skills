@@ -2,6 +2,8 @@
 
 Black and white for a moment.
 
+<a href="../../gallery/effects/bw.mp4"><img src="../../gallery/effects/bw.jpg" width="220" alt="effects/bw"></a>
+
 **Use it for:** Flashbacks, 'before', serious points.
 
 **In the plan** (inside `"fx": [...]`):

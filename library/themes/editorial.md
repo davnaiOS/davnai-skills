@@ -2,6 +2,8 @@
 
 Calm and premium: serif titles, one quiet line of captions at the top, film-like colour.
 
+<a href="../../gallery/themes/editorial.mp4"><img src="../../gallery/themes/editorial.jpg" width="220" alt="themes/editorial"></a>
+
 | | |
 |---|---|
 | Fonts | captions Poppins Medium, titles DM Serif Display |

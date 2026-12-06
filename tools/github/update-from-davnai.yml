@@ -1,0 +1,69 @@
+# Keeps this public skill in step with the one Davnai has live (https://davnai.com/skills/davnai-skills.json).
+# It only reads public files from the website and commits here with this repository's own token, so no key to
+# Davnai's private code exists anywhere. Davnai's website only changes when the owner approves a release, so this
+# repository only changes after that too. (This file is kept in Davnai's code at skills/davnai-skills/tools/github/; a change
+# to it is pushed here by hand, because a workflow's own token can't change workflow files.)
+name: Update from Davnai
+
+on:
+  schedule:
+    - cron: "17 */3 * * *" # every 3 hours
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-from-davnai
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Is there a newer skill?
+        id: check
+        run: |
+          set -euo pipefail
+          if ! curl -fsSL --retry 3 https://davnai.com/skills/davnai-skills.json -o /tmp/info.json; then
+            echo "Davnai doesn't serve the skill pack yet (or can't be reached): nothing to do."; echo "update=no" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # A page instead of the version file (not released yet, or the site answered with a web page): nothing to do.
+          if ! live=$(jq -er .version /tmp/info.json 2>/dev/null); then
+            echo "::notice::davnai.com didn't return the skill version file yet ($(head -c 60 /tmp/info.json | tr -d '\n'))"; echo "update=no" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          here=$(jq -r .version .claude-plugin/plugin.json)
+          echo "Live: $live, here: $here"
+          if ! echo "$live" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then echo "::error::Odd version '$live'"; exit 1; fi
+          newer=$(printf '%s\n%s\n' "$here" "$live" | sort -V | tail -1)
+          if [ "$live" = "$here" ] || [ "$newer" != "$live" ]; then echo "update=no" >> "$GITHUB_OUTPUT"; else echo "update=yes" >> "$GITHUB_OUTPUT"; fi
+          echo "version=$live" >> "$GITHUB_OUTPUT"
+
+      - name: Download and check it
+        if: steps.check.outputs.update == 'yes'
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://davnai.com/skills/davnai-skills.tar.gz -o /tmp/pack.tgz
+          echo "$(jq -r .sha256 /tmp/info.json)  /tmp/pack.tgz" | sha256sum -c -
+          mkdir /tmp/pack
+          # No absolute paths, no "..", no links: plain files only.
+          if tar tzvf /tmp/pack.tgz | awk '{print substr($1,1,1)}' | grep -qv '[-d]'; then echo "::error::The pack has links or devices"; exit 1; fi
+          if tar tzf /tmp/pack.tgz | grep -Eq '(^/|(^|/)\.\.(/|$))'; then echo "::error::The pack has unsafe paths"; exit 1; fi
+          tar xzf /tmp/pack.tgz -C /tmp/pack --no-same-owner
+          test "$(jq -r .version /tmp/pack/.claude-plugin/plugin.json)" = "${{ steps.check.outputs.version }}"
+          python3 -m py_compile /tmp/pack/skills/davnai-video/scripts/davnai.py
+
+      - name: Commit it
+        if: steps.check.outputs.update == 'yes'
+        run: |
+          set -euo pipefail
+          rsync -a --delete --exclude .git --exclude .github /tmp/pack/ ./
+          git config user.name "Davnai"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing changed."; exit 0; fi
+          git commit -m "Davnai skills ${{ steps.check.outputs.version }}"
+          git push

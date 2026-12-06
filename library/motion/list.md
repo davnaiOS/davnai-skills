@@ -2,6 +2,8 @@
 
 Points tick in one by one.
 
+<a href="../../gallery/motion/list.mp4"><img src="../../gallery/motion/list.jpg" width="220" alt="motion/list"></a>
+
 **In the plan** (inside `"motion": [...]`):
 
 ```json

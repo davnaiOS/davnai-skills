@@ -2,6 +2,8 @@
 
 Developer and product: monospace type, typed-in captions, dark panels with a code feel.
 
+<a href="../../gallery/themes/tech.mp4"><img src="../../gallery/themes/tech.jpg" width="220" alt="themes/tech"></a>
+
 | | |
 |---|---|
 | Fonts | captions Space Mono, titles Space Mono |

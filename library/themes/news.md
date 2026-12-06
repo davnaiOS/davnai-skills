@@ -2,6 +2,8 @@
 
 Newsroom: solid bars, uppercase headlines, straight wipes. For updates, explainers and commentary.
 
+<a href="../../gallery/themes/news.mp4"><img src="../../gallery/themes/news.jpg" width="220" alt="themes/news"></a>
+
 | | |
 |---|---|
 | Fonts | captions Archivo Black, titles Bebas Neue |

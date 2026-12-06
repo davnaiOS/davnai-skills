@@ -1,6 +1,6 @@
 # Library
 
-Everything the Davnai skill can put in a video. Each page says what it does, when to use it and the exact plan line. Pictures of each are in [gallery/](../gallery/) as they're added.
+Everything the Davnai skill can put in a video. Each page says what it does, when to use it and the exact plan line. See each one in the [gallery](../gallery/): a picture and a 3-second clip, made by `davnai.py` on a sample video.
 
 ## Themes (12)
 
@@ -28,7 +28,7 @@ Everything the Davnai skill can put in a video. Each page says what it does, whe
 | [Before and after](effects/compare.md) | The left half shows the picture before looks and effects, the right half the finished edit, with labels and a divider. | `"type": "compare"` |
 | [Relight the person](effects/relight.md) | Changes the light around the speaker: spotlight, low_key, silhouette, neon, rim, under_light or golden_hour. The person is cut out so the light hits the room and the person separately (golden_hour needs no cut-out). | `"type": "relight"` |
 | [Pictures cycling behind you](effects/cycle.md) | Pictures (screenshots, products, places, stock) flick past behind the person on each beat of the music (or every 0.4 s), with the person cut out in front. Add "behind": false to flick them over the whole frame instead. | `"type": "cycle"` |
-| [Studio effects (51)](effects/studio.md) | Ready-made effects that track the face and can sit behind the person: orbiting pictures, glass widgets, comment boxes, tier lists, checklists, magazine covers and more. The full list is on its own page. | `"type": "studio"` |
+| [Studio effects (54)](effects/studio.md) | Ready-made effects that track the face and can sit behind the person: orbiting pictures, glass widgets, comment boxes, tier lists, checklists, magazine covers and more. The full list is on its own page. | `"type": "studio"` |
 | [Your own effect](effects/custom.md) | Any ffmpeg filter chain your AI writes, timed to transcript lines and checked on a blank frame first. For looks the list doesn't have yet. | `"type": "custom"` |
 | [Camera shake](effects/shake.md) | A short handheld shake. | `"type": "shake"` |
 | [Flash](effects/flash.md) | A quick bright flash (0.15 s). | `"type": "flash"` |
@@ -40,7 +40,7 @@ Everything the Davnai skill can put in a video. Each page says what it does, whe
 | [Film grain](effects/grain.md) | Fine moving grain. | `"type": "grain"` |
 | [Light leak](effects/light_leak.md) | Warm light washes across the picture. | `"type": "light_leak"` |
 
-## Studio effects (51)
+## Studio effects (54)
 
 They track the face and can sit behind the person. Options for each: [reference/studio.md](../skills/davnai-video/reference/studio.md).
 
@@ -97,10 +97,13 @@ They track the face and can sit behind the person. Options for each: [reference/
 | `huge-strike` | One huge serif word fills the wall behind you, then a red line crosses it out |
 | `crayon-write` | A red crayon writes your word behind your head, then underlines it |
 | `fan-build` | Your reel covers deal into a fan behind your head, one card at a time |
+| `news-article` | You become the photo in a news article: a masthead, your picture, then a headline that rises in and gets highlighted |
+| `essay-page` | You become the photo on an essay page: a serif masthead, your picture in a warm film tone and a big headline with a highlighted word |
+| `phone-player` | Your video shrinks into a phone playing it, with the file name on top, a moving play bar and a card of switches that flip on |
 
 ## Motion graphics (18)
 
-In the brand's colours and fonts, made with HyperFrames (`setup --motion`).
+In the brand's colours and fonts, made with HyperFrames (installed by `setup`).
 
 | graphic | what it does |
 |---|---|

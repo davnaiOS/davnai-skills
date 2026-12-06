@@ -2,6 +2,8 @@
 
 Pictures on a slowly turning 3D ring over the video, kept off the face and the captions.
 
+<a href="../../gallery/motion/carousel.mp4"><img src="../../gallery/motion/carousel.jpg" width="220" alt="motion/carousel"></a>
+
 **In the plan** (inside `"motion": [...]`):
 
 ```json

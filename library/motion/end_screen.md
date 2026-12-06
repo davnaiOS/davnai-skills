@@ -2,6 +2,8 @@
 
 Logo, text, handle and a pulsing button.
 
+<a href="../../gallery/motion/end_screen.mp4"><img src="../../gallery/motion/end_screen.jpg" width="220" alt="motion/end_screen"></a>
+
 **In the plan** (inside `"motion": [...]`):
 
 ```json

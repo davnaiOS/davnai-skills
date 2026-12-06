@@ -1,8 +1,13 @@
 # Davnai skills
 
-**Edit with your own AI. Post and grow with Davnai.**
+**Create it. Post it. On autopilot.**
 
-Skills that teach your AI to edit videos on your own computer the Davnai way, then hand the finished video to [Davnai](https://davnai.com) to post everywhere, answer comments and grow your contacts. They work in Claude, ChatGPT and Codex, Gemini, Cursor and other apps that read [Agent Skills](https://agentskills.io).
+[Davnai](https://davnai.com) has two products, and these skills bring both into your AI app:
+
+- **Davnai Studio**: one raw recording becomes a finished video, Shorts, captions, thumbnails and posts. With these skills your AI edits on your own computer the Davnai way (54 effects with `/effects`, 12 themes, 4K) and writes posts in your voice.
+- **Davnai Autopilot**: publishes to every platform you connect and answers for you around the clock: comment-to-DM and keyword automations, replies to comments and messages, contacts and broadcasts. Your AI sets them up through Davnai; nothing goes live without your OK.
+
+Use one, or let them work together. They work in Claude, ChatGPT and Codex, Gemini, Cursor and other apps that read [Agent Skills](https://agentskills.io).
 
 ## The skills
 
@@ -30,7 +35,9 @@ Skills that teach your AI to edit videos on your own computer the Davnai way, th
 
 - **Floating cards:** a number counting up, a ranking, a checklist, steps, a chat, a comment, a notification, bars, a comparison, a price tag, a search, a progress bar or a follow button that floats over your video, off your face, showing what you're saying. Drawn in your theme's style.
 - **Scenes:** the video moves into a card, a small window or the lower half over a designed background, with a headline, a list or a counting number, then back to full screen. Your AI plans a new beat every few seconds, so a talking video feels designed, not just captioned.
-- **51 studio effects** that track your face and can sit behind you: pictures orbiting your head, glass widgets, comment boxes, tier lists, checklists, magazine covers, message pop-ups, an LED sign and more ([the list](skills/davnai-video/reference/studio.md)).
+- **54 studio effects** that track your face and can sit behind you: pictures orbiting your head, glass widgets, comment boxes, tier lists, checklists, magazine covers, news and essay pages with your video as the photo, a phone playing your video, message pop-ups, an LED sign and more ([the list](skills/davnai-video/reference/studio.md)).
+- **`/effects` by name:** type `/effects spotlight`, `/effects glass` or `/effects article` and your AI adds that effect to your clip at the right moment (in Claude Code it's `/davnai:effects` when another plugin also has an `effects`). `python davnai.py effects glass` lists the matches.
+- **4K finals:** add `"resolution": "4k"` to an output.
 - **Signature effects:** big words behind you (sliced on the music's beat), poster moments, before and after, pictures cycling behind you, relighting (spotlight, neon glow, silhouette, rim light, golden hour), shake, flash, glitch, VHS, grain, light leaks, split screen and beat pulses.
 - **Motion graphics** with [HyperFrames](https://github.com/heygen-com/hyperframes): animated titles, lower thirds, counters, lists, charts, chapter cards, end screens, a feed scroll, a 3D chapter flythrough, glass panels, a 3D picture carousel and HyperFrames' 448 catalog pieces, all in your brand.
 - **No ceiling:** your AI can write its own effects (any ffmpeg filter) and its own graphics (HTML), timed to your words.
@@ -71,13 +78,13 @@ Skills that teach your AI to edit videos on your own computer the Davnai way, th
 Your AI sets this up for you: it runs `python davnai.py check`, asks you, then `python davnai.py setup` installs what's missing.
 
 - **Python 3.9 or newer.** Windows: `winget install -e --id Python.Python.3.12`. Mac: `brew install python`.
-- **[ffmpeg](https://ffmpeg.org/download.html), a speech-to-text model and the effect parts** (installed by `setup`). Everything runs on your computer.
-- **Optional, for motion graphics and voice-overs:** Node.js 22+ and HyperFrames (`setup --motion`, a few hundred MB).
+- **[ffmpeg](https://ffmpeg.org/download.html), a speech-to-text model, the effect parts, and Node.js 22+ with HyperFrames for motion graphics and voice-overs** (all installed by `setup`, a few hundred MB). Everything runs on your computer.
 - **An AI app that can run commands on your computer:** Claude Code, Claude desktop with a folder, Codex, Gemini CLI or Cursor. In ChatGPT or Claude in the browser, upload your video with Davnai's upload card and Davnai edits it instead.
 - **A [Davnai](https://davnai.com) account** (free to start) to post, schedule and automate.
 
 ## Browse what it can do
 
+- **[gallery/](gallery/)**: see it before you ask for it. A picture and a 3-second clip of every theme, effect, studio effect, motion graphic, card, transition, colour look and caption animation. Click a picture to play it, or open `gallery/index.html` on your computer to watch them all.
 - **[library/](library/)**: every theme, effect, motion graphic, transition, colour look, caption animation and sound, with the plan line to use it.
 - **[examples/](examples/)**: ready plans to copy (talking-head Short, podcast clip, faceless video, YouTube edit, split-screen gameplay, words behind you, signature pieces).
 - **[skills/davnai-video/themes/](skills/davnai-video/themes/)**: the 12 themes as files. Copy one to `~/.davnai/themes/` and change it to make your own.
@@ -93,9 +100,11 @@ Your AI sets this up for you: it runs `python davnai.py check`, asks you, then `
 - **`skills/davnai-posts/`**: writing, grading, repurposing and scheduling posts
 - **`skills/davnai-hooks/`**: 100 hook formulas
 - **`skills/davnai-coach/`**: the front door
+- **`skills/effects/`**: `/effects <name>`, the quick way to add one effect to a clip
 - **`library/`**: one page per theme, effect, graphic, transition, look and sound
+- **`gallery/`**: a picture and a clip of each (the sample presenter is AI-made)
 - **`examples/`**: ready plans to copy
-- **`tools/`**: builds `library/` from the script (`python tools/build_library.py`)
+- **`tools/`**: builds `library/` and `gallery/` from the script (`python tools/build_library.py`, `python tools/build_gallery.py`)
 - **`tests/`**: tests for the script (`python -m pytest tests`)
 - **`.claude-plugin/`** and **`.mcp.json`**: the Claude Code plugin, and the Davnai connection (`https://davnai.com/mcp`)
 - **`AGENTS.md`** and **`CLAUDE.md`**: short instructions for agents working in this folder
@@ -111,6 +120,10 @@ Your videos are edited on your computer. Only the final you choose to upload goe
 Setup installs tools under their own licences: ffmpeg (LGPL/GPL), faster-whisper (MIT), OpenCV (Apache 2.0), MediaPipe (Apache 2.0) with the YuNet face model (MIT), HyperFrames (Apache 2.0), GSAP (GreenSock's free licence), the Kokoro voices (Apache 2.0) and the theme fonts from Google Fonts (Open Font License; Permanent Marker under Apache 2.0). The built-in sounds are made by ffmpeg on your computer. HyperFrames usage data is switched off when the script runs it.
 
 Some parts come from other open-source projects: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+## Contributing
+
+Ideas, bug reports and code are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). This repository updates itself from Davnai's own code at each release, so pull requests aren't merged here directly: we review every line, copy what we take into Davnai's code, and it comes back here in the next release with you credited.
 
 ## Licence
 

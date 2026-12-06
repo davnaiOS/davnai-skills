@@ -2,6 +2,8 @@
 
 A bubble that pops in and wiggles.
 
+<a href="../../gallery/motion/callout.mp4"><img src="../../gallery/motion/callout.jpg" width="220" alt="motion/callout"></a>
+
 **In the plan** (inside `"motion": [...]`):
 
 ```json

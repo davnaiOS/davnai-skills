@@ -2,6 +2,8 @@
 
 A big emoji pops in.
 
+<a href="../../gallery/motion/emoji.mp4"><img src="../../gallery/motion/emoji.jpg" width="220" alt="motion/emoji"></a>
+
 **In the plan** (inside `"motion": [...]`):
 
 ```json

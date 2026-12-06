@@ -2,6 +2,8 @@
 
 Night-time and techy: glowing outlines, dark panels, glitch cuts.
 
+<a href="../../gallery/themes/neon.mp4"><img src="../../gallery/themes/neon.jpg" width="220" alt="themes/neon"></a>
+
 | | |
 |---|---|
 | Fonts | captions Audiowide, titles Audiowide |

@@ -1,7 +1,7 @@
-# Studio effects (51)
+# Studio effects (54)
 
 Ready-made effects that track the face and can sit behind the person: orbiting pictures, glass widgets, comment boxes,
-tier lists, checklists, magazine covers, settings toggles and more. They run on this computer with the studio engine
+tier lists, checklists, magazine covers, settings toggles, news and essay pages, a phone player and more. They run on this computer with the studio engine
 (`engine/fx.py`; `setup` installs what it needs: numpy, Pillow, MediaPipe and two small models).
 
 Add them to an output's `"fx"` like any effect, timed by transcript lines (never times):
@@ -12,6 +12,7 @@ Add them to an output's `"fx"` like any effect, timed by transcript lines (never
 { "type": "studio", "effect": "cover-star", "text": "LEVEL UP", "lines_text": ["Hooks", "Edits", "Growth"], "lines": [14, 14] }
 ```
 
+- **Short names work too**: `glass` (glass-widgets), `toggles` (settings-toggles), `article` (news-article), `essay` (essay-page), `phone` (phone-player) and more; `python davnai.py effects <word>` finds any of them. The `/effects` skill is the quick way to add one.
 - **Short windows look best**: 1.5 to 4 seconds (1 or 2 transcript lines). Captions pause while a studio effect plays.
 - **Text options**: `text` and the others take a string, or a list (joined with `|` for you). The engine's own `lines`
   option (cover lines) is called `lines_text` here; `at` is `at_seconds` and `ticks` is `ticks_seconds`, both counted
@@ -24,6 +25,7 @@ Add them to an output's `"fx"` like any effect, timed by transcript lines (never
   half a minute in a preview, longer in the final.
 - Check the preview frames: if something covers the face, move it (`x`, `y` where the effect has them) or shorten the text.
 - Effects that sit behind the person look best on a clear shot of one person.
+- **Pages and phones** (`news-article`, `essay-page`, `phone-player`) put the whole video into a frame, so they suit 2 to 5 seconds: long enough to read the headline or see the switches flip. Keep them off the hook title's seconds (the title would sit on top of the page).
 
 | # | effect | what it does | options (all optional) |
 |---|---|---|---|
@@ -78,6 +80,9 @@ Add them to an output's `"fx"` like any effect, timed by transcript lines (never
 | 49 | `huge-strike` | One huge serif word wipes in behind your head, then a red line crosses it out | `text`, `at_seconds` (seconds into the effect when the strike lands, default 0.6) |
 | 50 | `crayon-write` | A red crayon writes your word behind your head, then underlines it and flies off | `text` |
 | 51 | `fan-build` | Your reel covers deal into a fan behind your head, one card at a time | `images` (folder of your covers), `count` (default 13) |
+| 52 | `news-article` | You become the photo in a news article: a masthead bar, your picture, a tag, then the headline rises in and a highlighter sweeps over its key words | `text` (headline), `hl` (the words to highlight), `name` (the publication), `tag`, `byline`, `caption`, `sub` (a lede; grey lines without it), `color` (tag), `mark` (highlighter) |
+| 53 | `essay-page` | You become the photo on an essay page: a serif masthead and tagline, your picture in a warm film tone, then a big serif headline with a highlighted word | `text` (headline), `hl`, `name` (the masthead), `sub` (tagline), `byline`, `grade` (`film`, `bw` or `none`), `color` (highlighter), `paper` |
+| 54 | `phone-player` | Your video shrinks into a phone playing it: status bar, the file name, a moving play bar and time, and a card of switches that flip on one by one | `name` (file name, e.g. `my-reel.mp4`), `text` (switch rows with `\|`, empty for none; default Good lighting, Main character, Edited with Davnai), `ticks_seconds`, `color` (switches), `length_seconds` (the time shown) |
 
 **Named looks** (same effect, a different look): (same effect, a fancier look; they don't add to the count):
 - `glitter-spotlight` = `spotlight` with `look=sparkle`: the room goes dark, golden rays burst from behind your head, a big gold word with a shine sweep, twinkling sparkles and a glow around you. `text` (the word), `color`, `push`.

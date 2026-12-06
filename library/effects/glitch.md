@@ -2,6 +2,8 @@
 
 Colour split, noise and jitter.
 
+<a href="../../gallery/effects/glitch.mp4"><img src="../../gallery/effects/glitch.jpg" width="220" alt="effects/glitch"></a>
+
 **Use it for:** Tech, gaming, a 'wait, what?' moment.
 
 **In the plan** (inside `"fx": [...]`):

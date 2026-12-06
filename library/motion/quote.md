@@ -2,6 +2,8 @@
 
 A full-screen quote in the brand colour.
 
+<a href="../../gallery/motion/quote.mp4"><img src="../../gallery/motion/quote.jpg" width="220" alt="motion/quote"></a>
+
 **In the plan** (inside `"motion": [...]`):
 
 ```json

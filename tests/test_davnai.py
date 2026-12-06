@@ -1,6 +1,7 @@
 """Tests for davnai.py's own logic (run: python -m pytest tests). Rendering tests need ffmpeg."""
 import base64
 import http.server
+import argparse
 import json
 import re
 import shutil
@@ -157,7 +158,10 @@ def test_render_preview_versions_and_final(tmp_path, monkeypatch):
     assert davnai.main(["render", str(plan)]) == 1  # still undecided
     for k, b in enumerate(beats["beats"]):
         b.update(job="hook" if k == 0 else "proof", kind="type" if k % 2 == 0 else "explain", graphic="card: a checklist of the steps",
-                 broll="none: the speaker is the proof", camera="punch on the first word", sound="pop as the card lands", captions="on")
+                 broll="none: the speaker is the proof", camera="punch on the first word", sound="pop as the card lands", captions="on",
+                 see="A white checklist card slides up at the lower right, clear of the face, and each step ticks in as it is said, then it slides away.",
+                 text=["Plan", "Film"], why="The viewer sees each step as they hear it.")
+    beats["summary"] = {"story": "Three quick steps to plan, film and post a video.", "music": "none: a test video"}
     (folder / "s1.beats.json").write_text(json.dumps(beats))
     assert davnai.main(["direction", str(plan)]) == 0
     assert davnai.main(["render", str(plan)]) == 0
@@ -166,7 +170,7 @@ def test_render_preview_versions_and_final(tmp_path, monkeypatch):
     assert davnai.main(["render", str(plan), "--force"]) == 0
     assert (folder / "s1_v1_preview.mp4").exists() and (folder / "s1_v2_preview.mp4").exists()
     assert davnai.main(["render", str(plan), "--final"]) == 0
-    info = davnai.probe(folder / "s1_final.mp4")
+    info = davnai.probe(folder.parent.parent / "Finished" / "talk - s1.mp4")  # finals go into Finished (owner, 2 Dec 2026)
     assert (info["width"], info["height"]) == (1080, 1920)
     assert video.stat().st_size == st.st_size  # the original is never changed
 
@@ -205,7 +209,7 @@ def test_storyboard_lists_scenes_and_writes_a_picture_page(tmp_path, capsys):
     (folder / "transcript.json").write_text(json.dumps({"stamp": {"size": st.st_size, "mtime": int(st.st_mtime)}, "seconds": 12, "lines": davnai.split_lines(fake_words())}))
     plan = folder / "plan.json"
     plan.write_text(json.dumps({"source": "../talk.mp4", "outputs": [{"name": "s1", "keep": [[3, 4], [1, 1]], "hook_text": "Hook", "motion": [{"type": "lower_third", "name": "Ada", "lines": [3, 3]}]}]}))
-    assert davnai.main(["storyboard", str(plan)]) == 0
+    assert davnai.main(["storyboard", str(plan), "--no-wait"]) == 0
     out = capsys.readouterr().out
     assert "1. lines 3-4" in out and "lower_third: Ada" in out and "Opens with: \"Hook\"" in out
     page = (folder / "plan_storyboard.html").read_text()
@@ -510,7 +514,7 @@ def test_carousel_copies_its_pictures(tmp_path):
 
 def test_studio_effects_are_listed_and_branded():
     effects = davnai.studio_effects()
-    assert len(effects) >= 51 and "orbit" in effects and "settings-toggles" in effects
+    assert len(effects) >= 54 and "orbit" in effects and "settings-toggles" in effects and {"news-article", "essay-page", "phone-player"} <= set(effects)
     text = davnai.ENGINE.read_text(encoding="utf-8").lower()
     assert "vibha" not in text and "claude" not in text.replace("claude-video-effects", "")
 
@@ -535,7 +539,7 @@ def test_studio_needs_its_parts(monkeypatch, tmp_path):
     monkeypatch.setattr(davnai, "MODELS_DIR", tmp_path / "none")
     assert davnai.studio_problem()
     monkeypatch.setattr(davnai, "ENGINE", tmp_path / "missing.py")
-    assert "skill installed" in davnai.studio_problem() and davnai.studio_effects() == {}
+    assert "setup" in davnai.studio_problem() and davnai.studio_effects() == {}
 
 
 @pytest.mark.skipif(not FFMPEG or davnai.studio_problem() is not None, reason="needs ffmpeg and the studio parts")
@@ -543,7 +547,10 @@ def test_studio_effect_renders(tmp_path):
     clip = tmp_path / "c.mp4"
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=180x320:d=2:r=30", "-c:v", "libx264", str(clip)], check=True)
     plan = tmp_path / "p.json"
-    plan.write_text(json.dumps({"effects": [{"fx": "backdrop-word", "start": 0.2, "end": 1.8, "text": "HI"}]}))
+    plan.write_text(json.dumps({"effects": [{"fx": "backdrop-word", "start": 0.0, "end": 0.5, "text": "HI"},
+                                            {"fx": "article", "start": 0.5, "end": 1.0, "text": "How one clip became seven edits", "hl": "seven"},
+                                            {"fx": "essay-page", "start": 1.0, "end": 1.5, "text": "On editing", "hl": "editing"},
+                                            {"fx": "phone", "start": 1.5, "end": 2.0, "name": "clip.mp4"}]}))
     out = tmp_path / "o.mp4"
     env = {**__import__("os").environ, "DAVNAI_MODELS": str(davnai.MODELS_DIR), "DAVNAI_FONTS": str(davnai.FONTS_DIR)}
     proc = subprocess.run([sys.executable, str(davnai.ENGINE), "--plan", str(plan), str(clip), str(out), "--width", "180"], env=env, capture_output=True, text=True)
@@ -742,7 +749,9 @@ def _lines(n=6):
 
 def _beat(lines, job="proof", kind="explain", **kw):
     base = {"lines": lines, "job": job, "kind": kind, "graphic": "card: the steps", "broll": "none: the face carries it",
-            "camera": "punch on the key word", "sound": "pop on landing", "captions": "on"}
+            "camera": "punch on the key word", "sound": "pop on landing", "captions": "on",
+            "see": "A white card slides up at the lower right, clear of the face, and the three steps tick in one by one as they are said.",
+            "text": ["Plan", "Film", "Post"], "why": "The viewer sees the steps as they hear them."}
     return {**base, **kw}
 
 
@@ -792,8 +801,423 @@ def test_storyboard_shows_beat_decisions_and_a_notes_box(tmp_path, capsys):
     plan = folder / "plan.json"
     plan.write_text(json.dumps({"source": "talk.mp4", "outputs": [{"name": "s1", "keep": [[1, 2]]}]}))
     (folder / "s1.beats.json").write_text(json.dumps({"beats": [_beat([1, 1], job="hook", kind="type", recipe="phrase-catch"), _beat([2, 2])]}))
-    assert davnai.main(["storyboard", str(plan)]) == 0
+    assert davnai.main(["storyboard", str(plan), "--no-wait"]) == 0
     out = capsys.readouterr().out
-    assert "Beat 1. lines 1-1" in out and "recipe: phrase-catch" in out and "camera: punch on the key word" in out
+    assert "Beat 1 · 0:00" in out and "What you see: A white card" in out and "Camera: punch on the key word" in out and "Why:" in out
+    assert "phrase-catch" not in out  # working names stay out of what the person reads
     page = (folder / "plan_storyboard.html").read_text()
     assert "<textarea" in page and "Copy my notes" in page and "data:image/jpeg" in page
+    assert page.count('class="send"') == 3 and 'data-key="all"' in page and 'data-label="s1 beat 2"' in page
+
+
+def test_storyboard_page_takes_notes_per_beat_and_one_for_everything(tmp_path, monkeypatch):
+    import time
+    import urllib.request
+    page = tmp_path / "plan_storyboard.html"
+    page.write_text(davnai.STORYBOARD_PAGE.replace("__CARDS__", davnai.note_box("s1|beat 2", "s1 beat 2", "note")))
+    feedback = tmp_path / "plan_storyboard_feedback.json"
+    ports = []
+    orig = http.server.ThreadingHTTPServer.server_activate
+    def activate(self):
+        orig(self)
+        ports.append(self.server_address[1])
+    monkeypatch.setattr(http.server.ThreadingHTTPServer, "server_activate", activate)
+    args = argparse.Namespace(port=0, wait=1, no_browser=True)
+    result = {}
+    t = threading.Thread(target=lambda: result.update(davnai.serve_storyboard(page, feedback, args)))
+    t.start()
+    while not ports:
+        time.sleep(0.01)
+    base = f"http://127.0.0.1:{ports[0]}"
+    assert b"One note for the whole storyboard" in urllib.request.urlopen(base + "/").read()
+    post = lambda path, notes: urllib.request.urlopen(urllib.request.Request(base + path, json.dumps({"notes": notes}).encode(), {"Content-Type": "application/json"}))  # noqa: E731
+    post("/save", [{"key": "s1|beat 2", "label": "s1 beat 2", "note": "bigger card"}])
+    assert json.loads(feedback.read_text())["notes"][0]["note"] == "bigger card"
+    post("/done", [{"key": "s1|beat 2", "label": "s1 beat 2", "note": "bigger card"}, {"key": "all", "label": "Whole storyboard", "note": "warmer colours"}, {"key": "x", "label": "x", "note": "  "}])
+    t.join(5)
+    text = davnai.storyboard_feedback_text(result)
+    assert result["done"] and text[1] == "  Whole storyboard: warmer colours" and text[2] == "  s1 beat 2: bigger card"
+    assert davnai.storyboard_feedback_text({"notes": [], "done": True})[0].startswith("The person approved")
+
+
+def test_effects_by_short_name_and_menu():
+    assert davnai.studio_name("/effects glass") == "glass-widgets"
+    assert davnai.studio_name("Article") == "news-article" and davnai.studio_name("iphone") == "phone-player"
+    assert davnai.studio_name("toggles") == "settings-toggles" and davnai.studio_name("spotlight") == "spotlight"
+    assert "glitter-spotlight" in davnai.studio_looks()
+    menu = davnai.effects_menu("article")
+    assert len(menu) == 1 and "news-article" in menu[0]
+    assert any("phone-player" in row for row in davnai.effects_menu("phone"))
+    assert len(davnai.effects_menu("")) >= 54 + len(davnai.SIGNATURE_FX)
+    assert davnai.effects_menu("zzzz") == []
+    plan = davnai.studio_plan([(1.0, 2.0, {"type": "studio", "effect": "glass", "lines": [1, 1]})], 0.0, 0.0, Path, Path("."))
+    assert plan[0]["fx"] == "glass-widgets"
+
+
+def test_4k_finals_and_small_previews():
+    assert davnai.target_size("9:16", 1080, 1920, True, davnai.resolution_of({"resolution": "4k"})) == (2160, 3840)
+    assert davnai.target_size("9:16", 1080, 1920, False, davnai.resolution_of({"resolution": "4k"})) == (540, 960)
+    assert davnai.target_size("16:9", 1920, 1080, True, davnai.resolution_of({})) == (1920, 1080)
+    assert davnai.target_size("source", 3840, 2160, True, 2) == (3840, 2160)
+    assert davnai.target_size("source", 3840, 2160, True, 1) == (1920, 1080)
+    with pytest.raises(davnai.Problem):
+        davnai.resolution_of({"resolution": "8k"})
+
+
+def test_desktop_sandbox_keeps_projects_next_to_the_video(tmp_path, monkeypatch, capsys):
+    video = tmp_path / "Downloads" / "talk.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"x")
+    monkeypatch.setenv("DAVNAI_SANDBOX", "1")
+    assert davnai.sandboxed()
+    assert davnai.workdir(video) == video.with_name("talk.mp4.davnai")
+    assert not davnai.STUDIO_DIR.exists()  # no invisible Davnai Studio in the sandbox's home
+    davnai.cmd_workspace(None)
+    assert "next to the video" in capsys.readouterr().out
+    monkeypatch.setenv("DAVNAI_SANDBOX", "0")
+    assert not davnai.sandboxed()
+    assert davnai.workdir(video) == video.with_name("talk.mp4.davnai")  # an existing project beside the video is kept
+
+
+def test_the_one_file_script_knows_its_engine():
+    assert davnai.ENGINE_SHA256 == davnai.engine_fingerprint(davnai.ENGINE_BUNDLED), "run python tools/build_library.py"
+
+
+def test_engine_downloads_only_when_its_fingerprint_matches(tmp_path, monkeypatch):
+    good = davnai.ENGINE_BUNDLED.read_bytes()
+    home = tmp_path / "engine" / "fx.py"
+    monkeypatch.setattr(davnai, "ENGINE", home)
+    monkeypatch.setattr(davnai, "ENGINE_HOME", home)
+    monkeypatch.delenv("DAVNAI_SITE", raising=False)
+    asked = []
+    def fake_http(url, *a, **k):
+        asked.append(url)
+        return (200, {}, b"print('not ours')") if "evil" in url or "davnai.com" in url else (200, {}, good)
+    monkeypatch.setattr(davnai, "http", fake_http)
+    assert not davnai.ensure_engine("https://evil.example")  # wrong file: refused, nothing written
+    assert not home.exists()
+    assert not davnai.ensure_engine("http://staging.davnai.test")  # not https: never asked
+    assert all(u.startswith("https://") for u in asked)
+    assert davnai.ensure_engine("https://staging.example")
+    assert home.read_bytes() == good and davnai.engine_ready()
+    assert (home.parent / "site.txt").read_text() == "https://staging.example"
+    assert asked[-1] == "https://staging.example/skills/fx.py"
+
+
+def test_finals_go_into_finished_and_nothing_else(tmp_path, monkeypatch):
+    """Owner, 2 Dec 2026: finished videos in one folder with only the finished videos."""
+    monkeypatch.setattr(davnai, "STUDIO_DIR", tmp_path / "Davnai Studio")
+    monkeypatch.setattr(davnai, "sandboxed", lambda: False)
+    source = tmp_path / "talk.mp4"
+    source.write_bytes(b"x")
+    project = tmp_path / "Davnai Studio" / "Projects" / "talk.mp4.davnai"
+    project.mkdir(parents=True)
+    made = project / "short-1_final.mp4"
+    made.write_bytes(b"one")
+    first = davnai.file_final(made, project, source, "short-1")
+    assert first == tmp_path / "Davnai Studio" / "Finished" / "talk - short-1.mp4" and first.read_bytes() == b"one" and not made.exists()
+    made.write_bytes(b"two")
+    assert davnai.file_final(made, project, source, "short-1") == first and first.read_bytes() == b"two"
+    other = tmp_path / "Davnai Studio" / "Projects" / "talk.mp4 (2).davnai"
+    other.mkdir()
+    (other / "x.mp4").write_bytes(b"three")
+    assert davnai.file_final(other / "x.mp4", other, source, "short-1").name == "talk - short-1 (2).mp4"
+    assert sorted(p.name for p in (tmp_path / "Davnai Studio" / "Finished").iterdir()) == ["talk - short-1 (2).mp4", "talk - short-1.mp4"]
+
+
+def test_storyboard_beats_are_described_for_the_person_and_follow_whole_sentences():
+    """Owner, 2 Dec 2026: a descriptive storyboard (what you see, text on screen, why, a summary) and no half-sentence beats."""
+    words = [[w, i * 0.4, i * 0.4 + 0.35] for i, w in enumerate("They invest seven thousand every year for thirty years. Then they wait.".split())]
+    words[8] = ["years.", 4.6, 4.9]
+    lines = [{"id": 1, "start": 0.0, "end": 3.1, "words": words[:8]}, {"id": 2, "start": 3.2, "end": 3.5, "words": [words[8]]}, {"id": 3, "start": 4.0, "end": 5.0, "words": words[9:]}]
+    beats = [_beat([1, 1], job="setup"), _beat([2, 2], kind="talk", graphic="none: tail", broll="none: tail"), _beat([3, 3], kind="type")]
+    errors, warnings, _ = davnai.check_direction(beats, lines, [1, 2, 3], {"story": "Two people invest the same money and wait.", "music": "calm piano"})
+    assert any("Beat 2 is the 0.3s end of the sentence in beat 1" in e for e in errors)
+    errors, _, _ = davnai.check_direction([_beat([1, 2], see="a card")], lines, [1, 2], {})
+    text = " ".join(errors)
+    assert "write \"see\"" in text and "summary" in text
+    _, warnings, _ = davnai.check_direction([_beat([1, 1], see="Words slam in behind the speaker, huge and glowing pink, one per beat across the middle of the frame until the line ends.")] * 2, lines, [1], {"story": "x y z a b c", "music": "m"})
+    assert any("behind the person" in w for w in warnings)
+
+
+def test_storyboard_times_follow_the_finished_video():
+    by_id = {1: {"start": 0.0, "end": 2.0}, 2: {"start": 2.5, "end": 4.0}, 7: {"start": 20.0, "end": 23.0}}
+    assert davnai.output_starts([1, 2, 7], by_id) == {1: 0.0, 2: 2.5, 7: 4.0}
+    assert davnai.clock(68.4) == "1:08"
+
+
+def test_tidy_keeps_storyboards_plans_and_newest_previews(tmp_path):
+    """Owner, 2 Dec 2026: clean up project folders, keep the storyboard."""
+    f = tmp_path / "talk.mp4.davnai"
+    f.mkdir()
+    for n in ["transcript.json", "source.json", "plan.json", "s1.beats.json", "plan_storyboard.html", "plan_storyboard_feedback.json",
+              "s1_v1.plan.json", "s1_v2.plan.json", "s1_v1_preview.mp4", "s1_v2_preview.mp4", "s1_v1.ass", "s1_v2.digest", "s1_v2.timing.json",
+              "s2_v1_preview.mp4", "frame-line-3.jpg", "my-notes.txt"]:
+        (f / n).write_text("x")
+    (f / "s1_v2_studio").mkdir()
+    (f / "s1_v2_studio" / "piece.mp4").write_text("x" * 10)
+    gone, kept = davnai.tidy_plan(f)
+    names = sorted(p.name for p in gone)
+    assert names == ["frame-line-3.jpg", "s1_v1.ass", "s1_v1_preview.mp4", "s1_v2.digest", "s1_v2.timing.json", "s1_v2_studio"]
+    assert sorted(kept) == ["s1_v2_preview.mp4", "s2_v1_preview.mp4"]
+    (f / "finals.json").write_text(json.dumps({"s1": str(tmp_path / "Finished" / "talk - s1.mp4")}))
+    done, freed, problems = davnai.tidy_folder(f)
+    assert problems == [] and not (f / "s1_v2_preview.mp4").exists() and (f / "s2_v1_preview.mp4").exists()
+    assert all((f / n).exists() for n in ["plan_storyboard.html", "s1.beats.json", "s1_v2.plan.json", "transcript.json", "my-notes.txt"])
+
+
+def test_dashboard_shows_finished_projects_and_waiting(tmp_path, monkeypatch):
+    root = tmp_path / "Davnai Studio"
+    monkeypatch.setattr(davnai, "STUDIO_DIR", root)
+    monkeypatch.setattr(davnai, "sandboxed", lambda: False)
+    davnai.ensure_studio()
+    (root / "Finished" / "talk - s1.mp4").write_bytes(b"v")
+    (root / "Recordings" / "new one.mov").write_bytes(b"v")
+    proj = root / "Projects" / "talk.mp4.davnai"
+    proj.mkdir()
+    (proj / "plan_storyboard.html").write_text("x")
+    page = davnai.refresh_dashboard()
+    html = page.read_text()
+    assert page.name == "Davnai Dashboard.html" and "Finished/talk%20-%20s1.mp4" in html and "new one.mov" in html
+    assert "Storyboard to approve" in html and "Projects/talk.mp4.davnai/plan_storyboard.html" in html
+
+
+def test_dashboard_marks_uploads_and_the_video_just_made(tmp_path, monkeypatch):
+    root = tmp_path / "Davnai Studio"
+    monkeypatch.setattr(davnai, "STUDIO_DIR", root)
+    monkeypatch.setattr(davnai, "BRAND_DIR", tmp_path / "home" / "brand")
+    monkeypatch.setattr(davnai, "sandboxed", lambda: False)
+    davnai.ensure_studio()
+    final = root / "Finished" / "talk - s1.mp4"
+    final.write_bytes(b"v")
+    proj = root / "Projects" / "talk.mp4.davnai"
+    proj.mkdir()
+    (proj / "finals.json").write_text(json.dumps({"s1": str(final)}))
+    davnai.record_upload(final, "1234")
+    html = davnai.dashboard_html(root, highlight=final.name)
+    data = json.loads(html.split("var D=", 1)[1].split(",tab=", 1)[0])
+    assert data["highlight"] == "talk - s1.mp4" and data["finished"][0]["davnai"] == "1234" and data["projects"][0]["finished"]
+
+
+# ---- ready-made styles
+
+def test_styles_reference_matches_the_script():
+    ref = Path(davnai.__file__).resolve().parent.parent / "reference" / "styles.md"
+    assert ref.read_text(encoding="utf-8") == davnai.styles_markdown() + "\n", "run: python3 -c 'import davnai; print(davnai.styles_markdown())' > reference/styles.md"
+
+
+def test_every_style_is_complete_and_uses_real_names():
+    themes = set(davnai.THEMES) if hasattr(davnai, "THEMES") else None
+    for key, st in davnai.STYLES.items():
+        for field in ("name", "for", "feel", "plan", "mix", "graphics", "broll", "camera", "sound", "music", "hook", "ending"):
+            assert st.get(field) not in (None, ""), (key, field)
+        assert set(st["mix"]) == {"explain", "type", "talk"}
+        assert abs(sum(st["mix"].values()) - 1) < 0.11, key
+        if themes:
+            assert st["plan"]["theme"] in themes, key
+        assert st["plan"]["look"] in davnai.LOOKS and st["plan"]["transition"] in davnai.TRANSITIONS, key
+
+
+def test_style_sits_under_preferences_and_plan(monkeypatch):
+    monkeypatch.setattr(davnai, "load_style", lambda: {"preferences": {"caption_words": 5}})
+    cfg = davnai.with_style({"style": "bold-coach", "transition": "fade"})
+    assert cfg["theme"] == "bold" and cfg["look"] == "punchy"
+    assert cfg["caption_words"] == 5  # their saved preference beats the style
+    assert cfg["transition"] == "fade"  # the plan beats both
+    plan_cfg = davnai.with_style({}, {"style": "calm-explainer", "theme": "luxury"})
+    assert "theme" not in plan_cfg and plan_cfg["look"] == "soft"  # the plan's own theme is left to win later
+    monkeypatch.setattr(davnai, "load_style", lambda: {"preferences": {}})
+    assert davnai.with_style({"aspect": "9:16"}) == {"aspect": "9:16"}
+    with pytest.raises(davnai.Problem):
+        davnai.with_style({"style": "nope"})
+
+
+def test_style_mix_warnings():
+    st = davnai.STYLES["money-numbers"]
+    assert davnai.check_style_mix(["talk"] * 8 + ["type"], "money-numbers", st)
+    assert davnai.check_style_mix(["explain"] * 5 + ["type"] * 2 + ["talk"] * 3, "money-numbers", st) == []
+    assert any("big-word" in w for w in davnai.check_style_mix(["explain"] * 6 + ["talk"] * 3, "bold-coach", davnai.STYLES["bold-coach"]))
+
+
+def test_plugin_version_follows_the_script():
+    # Claude Code only offers an update when plugin.json's version changes, so it must move with davnai.py's VERSION.
+    plugin = Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
+    assert json.loads(plugin.read_text(encoding="utf-8"))["version"] == davnai.VERSION, "bump .claude-plugin/plugin.json"
+
+
+# ---- staying up to date
+
+def _pack(files: dict, extra=None) -> bytes:
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        if extra:
+            extra(tar)
+    return buf.getvalue()
+
+
+def _updates(monkeypatch, tmp_path, live, tgz, sha=None):
+    import hashlib
+    calls = []
+    info = json.dumps({"version": live, "sha256": sha or hashlib.sha256(tgz).hexdigest()}).encode()
+
+    def fake_http(url, timeout=120, **_):
+        calls.append(url)
+        return (200, {}, info) if url.endswith(".json") else (200, {}, tgz)
+    monkeypatch.setattr(davnai, "http", fake_http)
+    monkeypatch.setattr(davnai, "UPDATE_STATE", tmp_path / "update.json")
+    monkeypatch.setattr(davnai, "BACKUP_DIR", tmp_path / "backup")
+    monkeypatch.setattr(davnai, "ENGINE_HOME", tmp_path / "engine" / "fx.py")
+    monkeypatch.setattr(davnai, "load_style", lambda: {"preferences": {}})
+    monkeypatch.delenv("DAVNAI_NO_UPDATE", raising=False)
+    monkeypatch.delenv("DAVNAI_SITE", raising=False)
+    return calls
+
+
+def test_versions_compare_as_numbers():
+    assert davnai.version_tuple("3.10.0") > davnai.version_tuple("3.9.9")
+    assert davnai.version_tuple("x") == (0,)
+
+
+def test_update_package_refuses_unsafe_entries():
+    import tarfile
+    with pytest.raises(davnai.Problem):
+        davnai.safe_members(_pack({"../evil.py": b"x"}))
+
+    def link(tar):
+        info = tarfile.TarInfo("skills/link")
+        info.type = tarfile.SYMTYPE
+        info.linkname = "/etc/passwd"
+        tar.addfile(info)
+    with pytest.raises(davnai.Problem):
+        davnai.safe_members(_pack({"a.txt": b"x"}, link))
+    assert davnai.safe_members(_pack({"skills/a.md": b"hi"}))["skills/a.md"][0] == b"hi"
+
+
+def test_install_layouts(tmp_path):
+    pack = tmp_path / "pack"
+    (pack / ".claude-plugin").mkdir(parents=True)
+    (pack / ".claude-plugin" / "plugin.json").write_text("{}")
+    script = pack / "skills" / "davnai-video" / "scripts" / "davnai.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("")
+    (pack / "skills" / "davnai-video" / "SKILL.md").write_text("")
+    assert davnai.install_layout(script) == ("pack", pack)
+    codex = tmp_path / "codex" / "davnai-video" / "scripts" / "davnai.py"
+    codex.parent.mkdir(parents=True)
+    codex.write_text("")
+    (codex.parent.parent / "SKILL.md").write_text("")
+    assert davnai.install_layout(codex) == ("skills", tmp_path / "codex")
+    one = tmp_path / "Downloads" / "davnai.py"
+    one.parent.mkdir()
+    one.write_text("")
+    assert davnai.install_layout(one) == ("script", one.parent)
+    files = {"skills/davnai-video/SKILL.md": (b"new", 0o644), "skills/davnai-posts/SKILL.md": (b"p", 0o644), "README.md": (b"r", 0o644),
+             "skills/davnai-video/scripts/davnai.py": (b"py", 0o644)}
+    assert {p for p, _, _ in davnai.update_plan(files, "skills", tmp_path / "codex")} == {tmp_path / "codex" / "davnai-video" / "SKILL.md", tmp_path / "codex" / "davnai-video" / "scripts" / "davnai.py"}
+    assert [p for p, _, _ in davnai.update_plan(files, "script", one.parent)] == [one.parent / "davnai.py"]
+    assert len(davnai.update_plan(files, "pack", pack)) == 4
+
+
+def test_newer_skill_is_installed_and_old_files_kept(monkeypatch, tmp_path):
+    target = tmp_path / "pack"
+    (target / "skills" / "davnai-video").mkdir(parents=True)
+    (target / "skills" / "davnai-video" / "SKILL.md").write_text("old steps")
+    tgz = _pack({"skills/davnai-video/SKILL.md": b"new steps", ".claude-plugin/plugin.json": b'{"version": "99.0.0"}'})
+    calls = _updates(monkeypatch, tmp_path, "99.0.0", tgz)
+    monkeypatch.setattr(davnai, "install_layout", lambda script=None: ("pack", target))
+    out = davnai.check_for_update()
+    assert "Updated the Davnai skill" in out[0] and "read SKILL.md" in out[1]
+    assert (target / "skills" / "davnai-video" / "SKILL.md").read_text() == "new steps"
+    assert [p.read_text() for p in (tmp_path / "backup").rglob("SKILL.md")] == ["old steps"]
+    assert calls[0] == "https://davnai.com/skills/davnai-skills.json"
+    # checked again within the hour: no network at all
+    n = len(calls)
+    assert davnai.check_for_update(quiet=True) == [] and len(calls) == n
+
+
+def test_bad_download_changes_nothing(monkeypatch, tmp_path):
+    target = tmp_path / "pack"
+    (target / "skills").mkdir(parents=True)
+    (target / "skills" / "a.md").write_text("old")
+    tgz = _pack({"skills/a.md": b"new"})
+    _updates(monkeypatch, tmp_path, "99.0.0", tgz, sha="0" * 64)
+    monkeypatch.setattr(davnai, "install_layout", lambda script=None: ("pack", target))
+    out = davnai.check_for_update()
+    assert "didn't check out" in out[0]
+    assert (target / "skills" / "a.md").read_text() == "old"
+
+
+def test_up_to_date_switched_off_and_check_only(monkeypatch, tmp_path):
+    tgz = _pack({"a": b"x"})
+    _updates(monkeypatch, tmp_path, davnai.VERSION, tgz)
+    assert "up to date" in davnai.check_for_update(force=True)[0]
+    assert davnai.check_for_update(force=True, quiet=True) == []
+    _updates(monkeypatch, tmp_path, "99.0.0", tgz)
+    assert "run python davnai.py update" in davnai.check_for_update(apply=False, force=True)[0]
+    monkeypatch.setenv("DAVNAI_NO_UPDATE", "1")
+    assert davnai.check_for_update(force=True, quiet=True) == []
+
+
+# ---- dashboard: Open video location
+
+def test_reveal_commands_never_open_the_file_itself(tmp_path):
+    f = tmp_path / "Finished" / "a.mp4"
+    assert davnai.reveal_command(f, "win32") == ["explorer", f"/select,{f}"]
+    assert davnai.reveal_command(f, "darwin") == ["open", "-R", str(f)]
+    assert davnai.reveal_command(f, "linux") == ["xdg-open", str(f.parent)]
+
+
+def test_helper_only_shows_files_inside_davnai_studio(tmp_path):
+    root = tmp_path / "Davnai Studio"
+    (root / "Finished").mkdir(parents=True)
+    inside = root / "Finished" / "a.mp4"
+    inside.write_bytes(b"x")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("x")
+    assert davnai.helper_allows(str(inside), root) == inside.resolve()
+    assert davnai.helper_allows(str(outside), root) is None
+    assert davnai.helper_allows(str(root / "Finished" / ".." / ".." / "secret.txt"), root) is None
+    assert davnai.helper_allows(str(root / "Finished" / "missing.mp4"), root) is None
+    assert davnai.helper_allows(str(root), root) is None
+
+
+def test_helper_server_needs_the_secret_code(tmp_path):
+    import threading
+    import urllib.parse
+    root = tmp_path / "Davnai Studio"
+    (root / "Finished").mkdir(parents=True)
+    video = root / "Finished" / "talk - short-1.mp4"
+    video.write_bytes(b"x")
+    shown = []
+    server = davnai.make_helper_server(0, "s" * 32, root, reveal=shown.append)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    try:
+        def get(path):
+            code, headers, body = davnai.http(f"http://127.0.0.1:{port}{path}", timeout=5)
+            return code, json.loads(body or b"{}"), headers
+        assert get("/ping")[1]["davnai"] == davnai.VERSION
+        p = urllib.parse.quote(str(video))
+        assert get(f"/open?t=wrong&p={p}")[0] == 403 and shown == []
+        assert get(f"/open?t={'s' * 32}&p={urllib.parse.quote(str(tmp_path))}")[0] == 404 and shown == []
+        code, body, headers = get(f"/open?t={'s' * 32}&p={p}")
+        assert code == 200 and body["ok"] and shown == [video.resolve()]
+        assert headers.get("Access-Control-Allow-Origin") == "*"
+    finally:
+        server.shutdown()
+
+
+def test_dashboard_page_carries_the_helper_and_the_button(tmp_path):
+    root = davnai.ensure_studio()
+    html = davnai.dashboard_html(root)
+    info = json.loads((tmp_path / "helper.json").read_text())
+    assert info["token"] in html and str(info["port"]) in html
+    assert "Open video location" in html and "Copy file location" not in html
+    assert davnai.helper_info() == info  # the code is made once and kept
+    assert davnai.start_helper() is False  # switched off in tests (and in the desktop app's sandbox)

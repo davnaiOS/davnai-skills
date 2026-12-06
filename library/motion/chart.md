@@ -2,6 +2,8 @@
 
 Bars grow in.
 
+<a href="../../gallery/motion/chart.mp4"><img src="../../gallery/motion/chart.jpg" width="220" alt="motion/chart"></a>
+
 **In the plan** (inside `"motion": [...]`):
 
 ```json

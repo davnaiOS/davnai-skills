@@ -2,6 +2,8 @@
 
 Luxury: elegant display serif, thin gold lines, slow dissolves. For fashion, property and beauty.
 
+<a href="../../gallery/themes/luxury.mp4"><img src="../../gallery/themes/luxury.jpg" width="220" alt="themes/luxury"></a>
+
 | | |
 |---|---|
 | Fonts | captions Poppins Medium, titles Abril Fatface |
