@@ -1221,3 +1221,56 @@ def test_dashboard_page_carries_the_helper_and_the_button(tmp_path):
     assert "Open video location" in html and "Copy file location" not in html
     assert davnai.helper_info() == info  # the code is made once and kept
     assert davnai.start_helper() is False  # switched off in tests (and in the desktop app's sandbox)
+
+
+def test_blocked_connection_is_told_apart_from_a_network_drop():
+    import socket
+    import urllib.error
+    assert davnai.blocked_reason(urllib.error.URLError(OSError("Tunnel connection failed: 403 Forbidden")))
+    assert davnai.blocked_reason(urllib.error.URLError(socket.gaierror(-2, "Name or service not known")))
+    assert not davnai.blocked_reason(urllib.error.URLError(ConnectionResetError("Connection reset by peer")))
+    assert not davnai.blocked_reason(TimeoutError("timed out"))
+
+
+def test_upload_stops_at_once_when_davnai_cant_be_reached(tmp_path, capsys, monkeypatch):
+    import urllib.error
+    f = tmp_path / "final.mp4"
+    f.write_bytes(b"x" * 30)
+    calls = []
+
+    def blocked(url, *a, **k):
+        calls.append(url)
+        raise urllib.error.URLError(OSError("Tunnel connection failed: 403 Forbidden"))
+
+    monkeypatch.setattr(davnai, "http", blocked)
+    monkeypatch.setattr(davnai.time, "sleep", lambda s: None)
+    raw = json.dumps({"v": "vid", "p": "pass", "s": 10, "n": 3, "b": 30, "u": "https://davnai.com"})
+    assert davnai.main(["upload", str(f), base64.urlsafe_b64encode(raw.encode()).decode()]) == 1
+    err = capsys.readouterr().err
+    assert len(calls) == 1  # no retries, no other parts
+    assert "Don't call upload_from_computer again" in err
+    assert "new ticket" not in err
+
+
+def test_upload_after_network_drops_keeps_the_same_ticket(tmp_path, capsys, monkeypatch):
+    f = tmp_path / "final.mp4"
+    f.write_bytes(b"x" * 10)
+
+    def drop(url, *a, **k):
+        raise ConnectionResetError("Connection reset by peer")
+
+    monkeypatch.setattr(davnai, "http", drop)
+    monkeypatch.setattr(davnai.time, "sleep", lambda s: None)
+    raw = json.dumps({"v": "vid", "p": "pass", "s": 10, "n": 1, "b": 10, "u": "https://davnai.com"})
+    assert davnai.main(["upload", str(f), base64.urlsafe_b64encode(raw.encode()).decode()]) == 1
+    err = capsys.readouterr().err
+    assert "same upload command" in err and "don't ask Davnai for a new one" in err
+
+
+def test_upload_takes_several_file_and_ticket_pairs(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(davnai, "upload_one", lambda f, t: sent.append((Path(f).name, t)))
+    a, b = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    assert davnai.main(["upload", str(a), "T1", str(b), "T2"]) == 0
+    assert sent == [("a.mp4", "T1"), ("b.mp4", "T2")]
+    assert davnai.main(["upload", str(a), "T1", str(b)]) == 1

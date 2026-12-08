@@ -37,6 +37,7 @@ import math
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -44,7 +45,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "3.7.0"
+VERSION = "3.8.0"
 UA = f"davnai-skill/{VERSION}"
 BRAND_DIR = Path(os.environ.get("DAVNAI_HOME", Path.home() / ".davnai")) / "brand"
 # The person's own folder for everything video (3.0): recordings in, projects (plans, storyboards, versions, finals),
@@ -5896,11 +5897,44 @@ def read_ticket(ticket: str) -> dict:
         raise Problem("That ticket isn't right. Copy it exactly from upload_from_computer.") from exc
 
 
+# Owner, 6 Dec 2026 ("it keeps asking"): when this computer can't reach Davnai at all, say so at once and never send the
+# AI back for another ticket (each one was a new prompt and a new unfinished video). A ticket works for 6 hours.
+UPLOAD_BLOCKED = (
+    "This computer can't reach davnai.com: its internet access is limited to approved websites, so the upload can't work "
+    "from here. Don't call upload_from_computer again. Tell the person to upload the video with Davnai's upload card "
+    "(upload_link) or on davnai.com, or to allow davnai.com in their AI app's network settings, then run this same command."
+)
+UPLOAD_RETRY = (
+    "Part {n} didn't go through after 5 tries. Check the internet connection, then run this same upload command again: "
+    "the ticket works for 6 hours, so don't ask Davnai for a new one."
+)
+
+
+def blocked_reason(exc: BaseException) -> bool:
+    """True when the failure means Davnai can't be reached from here at all (a proxy that refuses it, or no name lookup),
+    not a passing network drop. Pure."""
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, socket.gaierror):
+        return True
+    text = str(reason).lower()
+    return any(k in text for k in ("tunnel connection failed", "403 forbidden", "proxy", "name or service not known",
+                                   "getaddrinfo failed", "nodename nor servname", "temporary failure in name resolution"))
+
+
 def cmd_upload(args) -> None:
-    path = Path(args.file).expanduser().resolve()
+    """One file and its ticket, or several pairs (upload_from_computer with files gives one ticket each)."""
+    pairs = [args.file, args.ticket, *(args.more or [])]
+    if len(pairs) % 2:
+        raise Problem("Give each file followed by its ticket: upload <file> <ticket> [<file> <ticket> ...].")
+    for i in range(0, len(pairs), 2):
+        upload_one(pairs[i], pairs[i + 1])
+
+
+def upload_one(file: str, ticket: str) -> None:
+    path = Path(file).expanduser().resolve()
     if not path.exists():
         raise Problem(f"Can't find {path}.")
-    t = read_ticket(args.ticket)
+    t = read_ticket(ticket)
     size = path.stat().st_size
     if size != int(t["b"]):
         raise Problem(f"This file is {size:,} bytes but the ticket is for {int(t['b']):,}. Run probe on the final again and call upload_from_computer with its size.")
@@ -5916,22 +5950,33 @@ def cmd_upload(args) -> None:
         for attempt in range(5):
             try:
                 status, headers, data = http(f"{base}/parts/{n}", "PUT", body, {**auth, "Content-Type": "application/octet-stream"}, timeout=300)
-            except (urllib.error.URLError, TimeoutError, ConnectionError):
+            except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+                if blocked_reason(exc):
+                    raise Problem(UPLOAD_BLOCKED) from exc
                 status, data = 0, b""
             if status == 200:
                 done[0] += 1
                 if count > 4 and done[0] % max(1, count // 4) == 0:
                     print(f"  {done[0]}/{count} parts sent", flush=True)
                 return {"part_number": n, "etag": json.loads(data.decode("utf-8"))["etag"]}
-            if status in (400, 401, 404, 409):
+            if status == 401:
+                raise Problem(json_error(data) or "This ticket has expired (tickets last 6 hours). Call upload_from_computer once for a new one.")
+            if status == 403 and not json_error(data):
+                raise Problem(UPLOAD_BLOCKED)
+            if status in (400, 403, 404, 409):
                 raise Problem(json_error(data) or f"Davnai refused part {n} ({status}).")
             time.sleep(2 ** attempt)
-        raise Problem(f"Part {n} didn't go through after 5 tries. Check the internet connection and run upload again with a new ticket.")
+        raise Problem(UPLOAD_RETRY.format(n=n))
 
     say(f"Uploading {path.name} ({size / 1048576:.1f} MB) to Davnai...")
+    # The first part alone first: a computer that can't reach Davnai stops here, in seconds, before the rest start.
+    first = send(1)
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        parts = sorted(pool.map(send, range(1, count + 1)), key=lambda p: p["part_number"])
-    status, _, data = http(f"{base}/complete", "POST", json.dumps({"parts": parts}).encode("utf-8"), {**auth, "Content-Type": "application/json"})
+        parts = sorted([first, *pool.map(send, range(2, count + 1))], key=lambda p: p["part_number"])
+    try:
+        status, _, data = http(f"{base}/complete", "POST", json.dumps({"parts": parts}).encode("utf-8"), {**auth, "Content-Type": "application/json"})
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+        raise Problem(UPLOAD_BLOCKED if blocked_reason(exc) else "Davnai didn't confirm the upload. Check the internet connection and run this same command again (the ticket works for 6 hours).") from exc
     if status != 200:
         raise Problem(json_error(data) or f"Davnai couldn't finish the upload ({status}).")
     record_upload(path, str(t["v"]))
@@ -6077,9 +6122,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("probe", help="size and length for upload_from_computer")
     p.add_argument("file")
     p.set_defaults(fn=cmd_probe)
-    p = sub.add_parser("upload", help="send the final to Davnai")
+    p = sub.add_parser("upload", help="send the final to Davnai (several: file ticket file ticket ...)")
     p.add_argument("file")
     p.add_argument("ticket")
+    p.add_argument("more", nargs="*")
     p.set_defaults(fn=cmd_upload)
     args = parser.parse_args(argv)
     try:
