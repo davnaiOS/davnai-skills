@@ -45,7 +45,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "3.8.0"
+VERSION = "3.9.5"
 UA = f"davnai-skill/{VERSION}"
 BRAND_DIR = Path(os.environ.get("DAVNAI_HOME", Path.home() / ".davnai")) / "brand"
 # The person's own folder for everything video (3.0): recordings in, projects (plans, storyboards, versions, finals),
@@ -71,6 +71,18 @@ DEFAULT_STYLE = {  # Davnai's default caption look when no Brand Kit has been sa
     "shadow": True, "box": None, "karaoke": "word", "words": 4, "place": "bottom",
 }
 DEFAULT_MARGINS = {"tall": {"top": 0.14, "bottom": 0.34}, "wide": {"top": 0.08, "bottom": 0.08}}
+# Where each app's buttons and text cover a tall video (owner, 9 Dec 2026: ads in every size), as shares of the frame.
+# Meta's Reels ad spec: 14% top, 35% bottom, 6% sides. TikTok's In-Feed template (720x1280, scaled): 12.5% top, 34%
+# bottom, 11% sides plus the button column on the right. YouTube Shorts: 288, 672, 48 and 192 px of 1080x1920. "all"
+# clears every one of them. "feed" is for 4:5, 1:1 and 16:9 feed ads. Captions, the hook title and texts keep inside.
+SAFE_ZONES = {
+    "reels": {"top": 0.14, "bottom": 0.35, "left": 0.06, "right": 0.06},
+    "tiktok": {"top": 0.125, "bottom": 0.345, "left": 0.11, "right": 0.28},
+    "shorts": {"top": 0.15, "bottom": 0.35, "left": 0.045, "right": 0.18},
+    "all": {"top": 0.15, "bottom": 0.35, "left": 0.11, "right": 0.28},
+    "feed": {"top": 0.05, "bottom": 0.1, "left": 0.05, "right": 0.05},
+}
+AD_SIZES = ("9:16", "4:5", "1:1", "16:9")
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 
@@ -1194,10 +1206,14 @@ def write_ass(path: Path, width: int, height: int, cfg: dict, brand: dict, words
     short_side = min(width, height)
     size = max(16, round(float(cfg.get("caption_size") or look.get("size", 0.075)) * short_side))
     m = margins["tall" if tall else "wide"]
+    zone = safe_zone_of(cfg, width, height)
+    if zone:  # an ad: keep clear of the app's buttons and text
+        m = {"top": max(m["top"], zone["top"]), "bottom": max(m["bottom"], zone["bottom"])}
     place = cfg.get("caption_position") or caps.get("position") or look.get("place") or "bottom"
     align, margin_v = {"top": (8, round(m["top"] * height)), "middle": (5, 0)}.get(place, (2, round(m["bottom"] * height)))
     if cfg.get("caption_y"):  # the plan puts the captions' bottom edge at this height (0 top, 1 bottom), e.g. over the chest
-        align, margin_v = 2, round((1 - min(0.95, max(0.1, float(cfg["caption_y"])))) * height)
+        lowest = 1 - zone["bottom"] if zone else 0.95
+        align, margin_v = 2, round((1 - min(lowest, max(0.1, float(cfg["caption_y"])))) * height)
     family = caps.get("font_family") if caption_font_path(caps) else "Arial"
     theme = brand.get("theme") or {}
     title_family = theme.get("title_family") or family
@@ -1205,9 +1221,11 @@ def write_ass(path: Path, width: int, height: int, cfg: dict, brand: dict, words
     border, back = (3, ass_colour(box.get("color"), 1 - float(box.get("alpha", 0.6)))) if box else (1, ass_colour("#000000", 0.5))
     outline = round(float(look.get("outline", 0.07)) * size, 1) if not box else round(size * 0.18, 1)
     side = round(width * 0.08)
+    left, right = (max(side, round(width * zone["left"])), max(side, round(width * zone["right"]))) if zone else (side, side)
+    hook_top = round(height * max(0.12 if tall else 0.08, zone["top"] if zone else 0))
     styles = [
-        f"Style: Davnai,{family},{size},{ass_colour(look.get('color'))},{ass_colour(look.get('accent'))},{ass_colour(look.get('outlineColor'))},{back},-1,0,0,0,100,100,0,0,{border},{outline},{2 if look.get('shadow') else 0},{align},{side},{side},{margin_v},1",
-        f"Style: Hook,{title_family},{round(short_side * 0.085)},{ass_colour('#FFFFFF')},{ass_colour('#FFFFFF')},{ass_colour(brand_colour)},{ass_colour(brand_colour)},-1,0,0,0,100,100,0,0,3,{round(short_side * 0.02)},0,8,{side},{side},{round(height * (0.12 if tall else 0.08))},1",
+        f"Style: Davnai,{family},{size},{ass_colour(look.get('color'))},{ass_colour(look.get('accent'))},{ass_colour(look.get('outlineColor'))},{back},-1,0,0,0,100,100,0,0,{border},{outline},{2 if look.get('shadow') else 0},{align},{left},{right},{margin_v},1",
+        f"Style: Hook,{title_family},{round(short_side * 0.085)},{ass_colour('#FFFFFF')},{ass_colour('#FFFFFF')},{ass_colour(brand_colour)},{ass_colour(brand_colour)},-1,0,0,0,100,100,0,0,3,{round(short_side * 0.02)},0,8,{left},{right},{hook_top},1",
         f"Style: Callout,{title_family},{round(short_side * 0.055)},{ass_colour('#111111')},{ass_colour('#111111')},{ass_colour('#FFFFFF')},{ass_colour('#FFFFFF')},-1,0,0,0,100,100,0,0,3,{round(short_side * 0.015)},0,8,{side},{side},{round(height * (0.22 if tall else 0.12))},1",
     ]
     events = []
@@ -4168,7 +4186,9 @@ def cmd_notes(args) -> None:
 def cmd_match(args) -> None:
     """Reads a reel the person likes (pace, colour, loudness, shape) and suggests settings to match it."""
     need("ffmpeg")
-    ref = Path(args.video).expanduser().resolve()
+    src = str(args.video).strip()
+    # A link works too (owner, 8 Dec 2026): the reel is saved in References first.
+    ref = fetch_reference(src, getattr(args, "yes", False)) if re.match(r"^https?://", src, re.I) else Path(src).expanduser().resolve()
     info = probe(ref)
     log = measure(ref, "select='gt(scene,0.32)',showinfo")
     cuts = len(re.findall(r"pts_time:", log))
@@ -4187,7 +4207,230 @@ def cmd_match(args) -> None:
         + (f", loudness {float(loud[-1]):.1f} LUFS" if loud else "") + f", brightness {bright:.0f}/255, colour {sat:.0f} ({'warm' if warm > 8 else 'cool' if warm < -8 else 'neutral'}).",
         f"Suggested settings: {json.dumps(suggestions)}",
         f"Six stills: {sheet} — look at them for the caption font, size, colours and position, then set the theme's \"caption\" to match (reference/themes.md).",
-        "Save it for every video with: davnai.py style --set theme=... --set look=... --note \"matches <reel>\"")
+        "Save it for every video with: davnai.py style --set theme=... --set look=... --note \"matches <reel>\"",
+        "Copy its style only (pace, layout, motion, caption look): never its footage, music, logo or words.",
+        "For graphics that move the same way, see \"Matching a reel they like\" in SKILL.md.")
+
+
+# ---------------------------------------------------------------- references by link, and a promo from a website
+
+LINK = re.compile(r"^https?://[^\s/$.?#][^\s]*$", re.I)
+
+
+def references_dir() -> Path:
+    """Where reels they like are kept: Davnai Studio/References (in the desktop app's sandbox, the folder they added)."""
+    folder = Path.cwd() / "References" if sandboxed() else ensure_studio() / "References"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def pip_install(package: str) -> bool:
+    cmd = [sys.executable, "-m", "pip", "install", "--user", "--quiet", package]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0 and "externally-managed" in (proc.stderr or ""):
+        proc = subprocess.run([*cmd, "--break-system-packages"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    importlib.invalidate_caches()
+    return proc.returncode == 0
+
+
+def fetch_reference(url: str, yes: bool = False) -> Path:
+    """A reel they like, from a link (YouTube, TikTok, Instagram, X, Vimeo…), saved in References so `match` can read its
+    style (owner, 8 Dec 2026). Only for looking at: never put in their video. Some sites refuse (Instagram often does, and
+    private posts always): then they save the reel themselves and put it in References."""
+    if not LINK.match(url):
+        raise Problem("That doesn't look like a link. Give the reel's full address (https://...), or the file.")
+    have = importlib.util.find_spec("yt_dlp") is not None or shutil.which("yt-dlp")
+    if not have:
+        if not ask("Reading a reel from a link needs the free downloader yt-dlp (about 3 MB). Install it now?", yes):
+            raise Problem("Save the reel as a file and put it in References instead (or install the downloader: pip install yt-dlp).")
+        say("Installing yt-dlp...")
+        if not pip_install("yt-dlp"):
+            raise Problem("yt-dlp didn't install. Save the reel as a file and put it in References instead.")
+    cmd = [sys.executable, "-m", "yt_dlp"] if importlib.util.find_spec("yt_dlp") or not shutil.which("yt-dlp") else ["yt-dlp"]
+    out = references_dir()
+    say("Getting the reel from the link (only to read its style)...")
+    try:
+        proc = subprocess.run(
+            [*cmd, "--no-playlist", "--no-progress", "--max-filesize", "300M", "--match-filter", "duration < 900",
+             "-f", "bv*[height<=1080]+ba/b[height<=1080]/b", "--merge-output-format", "mp4", "--restrict-filenames",
+             "--print", "after_move:filepath", "-o", str(out / "%(extractor)s-%(id)s.%(ext)s"), url],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=900)
+    except subprocess.TimeoutExpired:
+        raise Problem("The reel took too long to download. Save it as a file and put it in References instead.") from None
+    lines = [x.strip() for x in (proc.stdout or "").splitlines() if x.strip()]
+    got = Path(lines[-1]) if lines else None
+    if proc.returncode != 0 or not got or not got.is_file():
+        why = (proc.stderr or "").strip().splitlines()[-1:] or [""]
+        login = re.search(r"login|log in|private|cookies|rate.?limit|not available", why[0], re.I)
+        raise Problem(("That site didn't let Davnai download the reel" + (" (it needs a sign-in, or the post is private)" if login else "")
+                       + ". Instagram often blocks downloads. Save the reel as a file, put it in References, and run match on the file."))
+    say(f"Saved in References: {got.name}")
+    return got
+
+
+from html.parser import HTMLParser  # noqa: E402  (standard library; only the promo uses it)
+
+
+class _Page(HTMLParser):
+    """What a promo needs from one web page: its name and words, prices, pictures, logo and colour."""
+
+    SKIP = {"script", "style", "noscript", "svg", "template", "nav", "footer"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.meta: dict[str, str] = {}
+        self.title = ""
+        self.headings: list[str] = []
+        self.items: list[str] = []
+        self.paragraphs: list[str] = []
+        self.images: list[tuple[str, str]] = []
+        self.icons: list[tuple[int, str]] = []
+        self._stack: list[str] = []
+        self._buf: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag in self.SKIP:
+            self._skip += 1
+        if tag == "meta":
+            key = (a.get("property") or a.get("name") or "").lower()
+            if key and a.get("content"):
+                self.meta.setdefault(key, a["content"].strip())
+        elif tag == "link" and "icon" in a.get("rel", "").lower() and a.get("href"):
+            rel = a["rel"].lower()
+            sizes = re.findall(r"(\d+)x\d+", a.get("sizes", ""))
+            self.icons.append(((200 if "apple" in rel else 0) + (int(sizes[0]) if sizes else 16), a["href"]))
+        elif tag == "img" and not self._skip:
+            src = a.get("src") or a.get("data-src") or (a.get("srcset", "").split(",")[-1].strip().split(" ")[0] if a.get("srcset") else "")
+            if src and not src.startswith("data:"):
+                self.images.append((src, a.get("alt", "").strip()[:120]))
+        if tag in ("title", "h1", "h2", "h3", "li", "p"):
+            self._stack.append(tag)
+            self._buf = []
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self._skip:
+            self._skip -= 1
+        if self._stack and self._stack[-1] == tag:
+            self._stack.pop()
+            text = re.sub(r"\s+", " ", "".join(self._buf)).strip()
+            self._buf = []
+            if not text or self._skip:
+                return
+            if tag == "title":
+                self.title = self.title or text[:150]
+            elif tag in ("h1", "h2", "h3") and len(text) <= 120 and text not in self.headings:
+                self.headings.append(text)
+            elif tag == "li" and 3 <= len(text) <= 120 and text not in self.items:
+                self.items.append(text)
+            elif tag == "p" and 40 <= len(text) <= 400 and text not in self.paragraphs:
+                self.paragraphs.append(text)
+
+    def handle_data(self, data):
+        if self._stack:
+            self._buf.append(data)
+
+
+PRICE = re.compile(r"(?:[$€£₦]|USD|CAD|EUR|GBP|NGN)\s?\d[\d,]*(?:\.\d{1,2})?(?:\s?(?:/|per\s)(?:month|mo|year|yr|user))?", re.I)
+
+
+def read_site(html: str, url: str) -> dict:
+    """The page's promo material (pure, tested): name, tagline, points, prices, picture and logo links, colour."""
+    from urllib.parse import urljoin, urlparse
+
+    page = _Page()
+    page.feed(html)
+    m = page.meta
+    host = urlparse(url).hostname or ""
+    name = m.get("og:site_name") or m.get("application-name") or re.split(r"\s[|\-–·:]\s", page.title)[-1].strip() or host.removeprefix("www.")
+    pictures, seen = [], set()
+    for src, alt in ([(m["og:image"], "share picture")] if m.get("og:image") else []) + page.images:
+        full = urljoin(url, src)
+        low = full.lower().split("?")[0]
+        if full in seen or not full.startswith(("http://", "https://")) or low.endswith((".svg", ".gif", ".ico")) or re.search(r"pixel|tracking|spacer|1x1|badge|avatar", low):
+            continue
+        seen.add(full)
+        pictures.append({"url": full, "alt": alt})
+    text = " ".join(page.headings + page.items + page.paragraphs)
+    return {
+        "url": url,
+        "name": name[:80],
+        "title": (m.get("og:title") or page.title)[:150],
+        "tagline": (m.get("og:description") or m.get("description") or (page.paragraphs[0] if page.paragraphs else ""))[:300],
+        "headings": page.headings[:20],
+        "points": page.items[:30],
+        "paragraphs": page.paragraphs[:12],
+        "prices": list(dict.fromkeys(x.strip() for x in PRICE.findall(text)))[:10],
+        "colour": m.get("theme-color", ""),
+        "logo": urljoin(url, sorted(page.icons, reverse=True)[0][1]) if page.icons else "",
+        "pictures": pictures[:20],
+    }
+
+
+def cmd_site(args) -> None:
+    """Promo from a website (owner, 8 Dec 2026): reads one page and saves its words, pictures and logo in a project, so
+    the AI can write a short promo script and make it as a faceless video with motion graphics (reference/promo.md)."""
+    from urllib.parse import urlparse
+
+    url = str(args.url).strip()
+    if not re.match(r"^https?://", url, re.I):
+        url = "https://" + url
+    if not LINK.match(url):
+        raise Problem("Give the page's address, for example https://example.com/product.")
+    say(f"Reading {url} ...")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": f"Mozilla/5.0 (compatible; {UA})", "Accept": "text/html"})
+        with urllib.request.urlopen(req, timeout=25) as res:
+            raw = res.read(4_000_000)
+            charset = res.headers.get_content_charset() or "utf-8"
+            url = res.geturl()
+    except (urllib.error.URLError, TimeoutError, ValueError) as err:
+        raise Problem(f"Couldn't open that page ({getattr(err, 'reason', err)}). Check the address, or paste the page's words and pictures instead.") from None
+    site = read_site(raw.decode(charset, errors="replace"), url)
+    host = (urlparse(url).hostname or "site").removeprefix("www.")
+    slug = re.sub(r"[^a-z0-9]+", "-", host.lower()).strip("-") or "site"
+    project = (Path.cwd() if sandboxed() else ensure_studio() / "Projects") / f"{slug} promo.davnai"
+    pics = project / "site"
+    pics.mkdir(parents=True, exist_ok=True)
+
+    def save(link: str, stem: str, min_bytes: int) -> str:
+        try:
+            req = urllib.request.Request(link, headers={"User-Agent": f"Mozilla/5.0 (compatible; {UA})"})
+            with urllib.request.urlopen(req, timeout=20) as res:
+                kind = (res.headers.get_content_type() or "").lower()
+                body = res.read(8_000_001)
+        except (urllib.error.URLError, TimeoutError, ValueError):
+            return ""
+        ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}.get(kind)
+        if not ext or len(body) < min_bytes or len(body) > 8_000_000:
+            return ""
+        out = pics / f"{stem}{ext}"
+        out.write_bytes(body)
+        return out.name
+
+    kept = []
+    for i, p in enumerate(site["pictures"]):
+        if len(kept) >= 12:
+            break
+        name = save(p["url"], f"{len(kept) + 1:02d}", 15_000)
+        if name:
+            kept.append({"file": f"site/{name}", "alt": p["alt"]})
+    logo = save(site["logo"], "logo", 200) if site["logo"] else ""
+    site.update({"pictures": kept, "logo": f"site/{logo}" if logo else "", "project": str(project)})
+    (project / "site.json").write_text(json.dumps(site, indent=2, ensure_ascii=False), encoding="utf-8")
+    rows = [f"{site['name']}: {site['title']}", f"Tagline: {site['tagline'] or '(none found)'}"]
+    if site["headings"]:
+        rows.append("Headings: " + " | ".join(site["headings"][:8]))
+    if site["points"]:
+        rows.append("Points: " + " | ".join(site["points"][:10]))
+    if site["prices"]:
+        rows.append("Prices on the page: " + ", ".join(site["prices"]))
+    rows += [f"Pictures saved: {len(kept)}" + (f" ({', '.join(k['file'] for k in kept[:6])}{'…' if len(kept) > 6 else ''})" if kept else " (none usable: use their own pictures, stock or graphics only)"),
+             f"Logo: {site['logo'] or 'none found (use the Brand Kit logo if there is one)'}" + (f"; colour {site['colour']}" if site["colour"] else ""),
+             f"Project: {project} (everything is in site.json)",
+             "Next (reference/promo.md): write a 15 to 30 second script (hook, three points, call to action with the address), show it to the person and wait for their OK before making anything."]
+    say(*rows)
 
 
 # ---------------------------------------------------------------- storyboard
@@ -5786,7 +6029,7 @@ function render(){
   else if(tab==="projects"){items=order(D.projects.filter(match));
     items.slice(0,shown).forEach(function(p){var links="";if(p.board)links+='<a href="'+esc(p.board)+'" target="_blank">Storyboard</a>';Object.keys(p.finals).forEach(function(o){links+='<a href="'+esc(p.finals[o])+'" target="_blank">Final: '+esc(o)+'</a>';});
       var next=p.finished?'Make another version of "'+p.source+'" from my Davnai Studio: ':p.stage.indexOf("Preview")===0?'Open the review page for my latest preview of "'+p.source+'" so I can send notes.':p.stage.indexOf("Storyboard")===0?'Open the storyboard for "'+p.source+'" again so I can approve it or send notes.':'Carry on editing "'+p.source+'" in my Davnai Studio from where we stopped.';
-      html+='<div class="card">'+(p.preview?player({name:p.name,src:p.preview,poster:p.poster,shape:"tall"}):"")+'<div class="info"><b>'+esc(p.name)+'</b><span><span class="stage'+(p.finished?" done":"")+'">'+esc(p.stage)+'</span></span><span class="muted">Last change '+day(p.when)+(p.working?" · working files "+size(p.working):"")+'</span><div class="acts">'+links+'<button data-copy="'+esc(next)+'">'+(p.finished?"Change it":"Continue")+'</button></div></div></div>';});}
+      html+='<div class="card">'+(p.preview?player({name:p.name,src:p.preview,poster:p.poster,shape:"tall"}):"")+'<div class="info"><b>'+esc(p.name)+'</b><span><span class="stage'+(p.finished?" done":"")+'">'+esc(p.stage)+'</span></span><span class="muted">Last change '+day(p.when)+(p.working?" · working files "+size(p.working):"")+'</span>'+(p.preview&&!p.finished?'<span class="muted">Want changes? Watch it, then tell your AI in the chat what to change, for example “at 0:12, make the title smaller”.</span>':"")+'<div class="acts">'+links+'<button data-copy="'+esc(next)+'">'+(p.finished?"Change it":"Continue")+'</button></div></div></div>';});}
   else{items=order(D.waiting.filter(match));
     items.slice(0,shown).forEach(function(w){html+='<div class="card">'+player({name:w.name,src:w.src,poster:w.poster,duration:w.duration,shape:"tall"})+'<div class="info"><b>'+esc(w.name)+'</b><span class="muted">'+day(w.when)+" · "+size(w.size)+(w.mov?" · an iPhone .mov may not play in Chrome or Edge":"")+'</span><div class="acts"><button data-copy="Edit &quot;'+esc(w.name)+'&quot; from my Davnai Studio Recordings folder.">Edit this</button><button data-copy="Make Shorts from &quot;'+esc(w.name)+'&quot; in my Davnai Studio Recordings folder.">Make Shorts</button></div></div></div>';});}
   list.innerHTML=items.length?'<div class="grid">'+html+'</div>'+(items.length>shown?'<button class="more" id="more">Show more ('+(items.length-shown)+' left)</button>':""):'<div class="empty">'+(document.getElementById("q").value?"Nothing matches your search.":tab==="finished"?"No finished videos yet. They appear here when your AI makes a final.":tab==="projects"?"Nothing in progress.":"No recordings waiting. Put a video in the Recordings folder and ask your AI to edit it.")+'</div>';
@@ -5816,6 +6059,96 @@ def cmd_dashboard(args) -> None:
 
 
 # ---------------------------------------------------------------- frame
+
+
+def safe_zone_of(cfg: dict, width: int, height: int) -> dict | None:
+    """The app area an output keeps clear of ("safe_zone": reels, tiktok, shorts, all or feed), or None. A tall zone on a
+    feed shape (4:5, 1:1, 16:9) becomes "feed", since those apps don't lay buttons over feed ads the same way."""
+    name = str(cfg.get("safe_zone") or "").strip().lower()
+    if not name or name in ("none", "off", "false"):
+        return None
+    if name not in SAFE_ZONES:
+        raise Problem(f"\"safe_zone\": \"{name}\" isn't one of {', '.join(SAFE_ZONES)}.")
+    tall = height / max(1, width) > 1.5
+    return SAFE_ZONES[name if tall or name == "feed" else "feed"]
+
+
+def ad_outputs(plan: dict) -> tuple[list[dict], list[str]]:
+    """The ad set (owner, 9 Dec 2026): every hook and call-to-action variant of one approved output, in every size, each
+    kept clear of the apps' buttons. Pure (tested): returns the outputs to add and notes for the AI."""
+    ads = plan.get("ads")
+    if not isinstance(ads, dict):
+        raise Problem('The plan has no "ads" part yet. Add one (see reference/ads.md): { "from": "<output>", "variants": [...] }.')
+    base_name = ads.get("from")
+    base = next((o for o in plan.get("outputs") or [] if o.get("name") == base_name), None)
+    if base is None or str(base_name or "").startswith("ad-"):
+        raise Problem(f'"ads.from" must name one of the plan\'s own outputs (not an ad), e.g. "short-1"; got {base_name!r}.')
+    sizes = [str(x) for x in ads.get("sizes") or AD_SIZES]
+    bad = [x for x in sizes if x not in AD_SIZES]
+    if bad:
+        raise Problem(f"Ad sizes are {', '.join(AD_SIZES)}; not {', '.join(bad)}.")
+    variants = ads.get("variants") or []
+    if not 1 <= len(variants) <= 6:
+        raise Problem("Give 1 to 6 variants (3 is a good test: three hooks, the same middle).")
+    zone = str(ads.get("safe_zone") or "all")
+    if zone not in SAFE_ZONES:
+        raise Problem(f'"ads.safe_zone" is one of {", ".join(SAFE_ZONES)}.')
+    out, notes, seen = [], [], set()
+    for v in variants:
+        key = re.sub(r"[^\w\-]", "-", str(v.get("name") or "")).strip("-").lower()
+        if not key or key in seen:
+            raise Problem("Each variant needs its own short name (a, b, c…).")
+        seen.add(key)
+        keep = list(base.get("keep") or [])
+        if v.get("keep"):
+            keep = list(v["keep"])
+        elif v.get("hook_lines"):
+            a, b = (int(x) for x in v["hook_lines"])
+            keep = [[a, b]] + keep
+            if any(isinstance(k, (list, tuple)) and len(k) == 2 and int(k[0]) <= b and a <= int(k[1]) for k in base.get("keep") or []):
+                notes.append(f"Variant {key}: lines {a}-{b} also play later in the video (a cold open). Fine for an ad; cut them from the middle with its own \"keep\" if it repeats.")
+        for size in sizes:
+            cfg = json.loads(json.dumps(base))
+            cfg.update({
+                "name": f"ad-{key}-{size.replace(':', 'x')}",
+                "aspect": size,
+                "keep": keep,
+                "safe_zone": zone,
+                "ad_of": base_name,
+                # The middle is the approved output's, already directed beat by beat.
+                "direction": "skip",
+            })
+            for k in ("hook_text", "hook_seconds", "music", "theme", "style"):
+                if v.get(k) is not None:
+                    cfg[k] = v[k]
+            if v.get("cta"):
+                cfg["end_card"] = {**(base.get("end_card") if isinstance(base.get("end_card"), dict) else {}), "text": str(v["cta"])}
+            if size == "16:9":
+                cfg.pop("focus_x", None)
+            out.append(cfg)
+    if "16:9" in sizes and base.get("aspect", "9:16") == "9:16":
+        notes.append("16:9 from a tall video: check the preview; scenes and cards were placed for tall.")
+    return out, notes
+
+
+def cmd_ads(args) -> None:
+    plan_path = Path(args.plan).expanduser().resolve()
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise Problem(f"Can't find {plan_path}.") from exc
+    made, notes = ad_outputs(plan)
+    # Made again each time: earlier ad outputs are replaced (their previews and versions stay in the project folder).
+    kept = [o for o in plan.get("outputs") or [] if not str(o.get("name") or "").startswith("ad-")]
+    plan["outputs"] = kept + made
+    plan_path.write_text(json.dumps(plan, indent=1), encoding="utf-8")
+    sizes = sorted({o["aspect"] for o in made}, key=AD_SIZES.index)
+    say(f"Wrote {len(made)} ad outputs to {plan_path.name}: {len(made) // max(1, len(sizes))} variants x {len(sizes)} sizes ({', '.join(sizes)}), "
+        f"clear of the apps' buttons ({made[0]['safe_zone'] if made else '-'}).",
+        *[f"  {o['name']}" for o in made],
+        *[f"⚠ {n}" for n in notes],
+        f"Preview them: davnai.py render \"{plan_path}\" --only {' '.join(o['name'] for o in made if o['aspect'] == '9:16') or made[0]['name']}",
+        "Show the person the 9:16 of each variant first; make the other sizes once they pick the hooks.")
 
 
 def cmd_frame(args) -> None:
@@ -6028,6 +6361,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("video")
     p.add_argument("--line", required=True, type=int)
     p.set_defaults(fn=cmd_frame)
+    p = sub.add_parser("ads", help="an ad set from one approved output: hook and call-to-action variants in every size, clear of the apps' buttons")
+    p.add_argument("plan")
+    p.set_defaults(fn=cmd_ads)
     p = sub.add_parser("render", help="make previews, or the final with --final")
     p.add_argument("plan")
     p.add_argument("--final", action="store_true")
@@ -6095,9 +6431,13 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("styles", help="the ready-made styles (Bold coach, Calm explainer…); styles <key> for one in full")
     p.add_argument("name", nargs="?")
     p.set_defaults(fn=cmd_styles)
-    p = sub.add_parser("match", help="read a reel the person likes and suggest settings to match it")
-    p.add_argument("video")
+    p = sub.add_parser("match", help="read a reel the person likes (a file or a link) and suggest settings to match it")
+    p.add_argument("video", help="the reel's file, or its link (saved in References first)")
+    p.add_argument("--yes", action="store_true", help="install the link downloader without asking")
     p.set_defaults(fn=cmd_match)
+    p = sub.add_parser("site", help="promo from a website: read one page's words, pictures and logo into a project")
+    p.add_argument("url")
+    p.set_defaults(fn=cmd_site)
     p = sub.add_parser("catalog", help="search HyperFrames' catalog of ready-made pieces (installed by setup)")
     p.add_argument("words", nargs="*")
     p.add_argument("--type", choices=["block", "component"])

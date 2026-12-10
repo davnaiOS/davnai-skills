@@ -23,6 +23,9 @@ Use one, or let them work together. They work in Claude, ChatGPT and Codex, Gemi
 - **Shorts, Reels and TikToks** from one recording: the best moments, hook first.
 - **Full edits** for YouTube, lessons and podcasts: mistakes, repeats and dead air removed.
 - **Faceless videos** from stock clips or pictures and a voice-over, with free voice-overs made on your computer.
+- **Promo from your website:** give a link to your product page or homepage and get a 15 to 30 second promo from its words and pictures, script approved first.
+- **Ads in every size:** turn an approved video into 3 to 5 hook and call-to-action versions in 9:16, 4:5, 1:1 and 16:9, with captions kept clear of TikTok, Reels and Shorts buttons.
+- **Make it like this reel:** a reel you like, as a file or a link, sets the pace, look and captions, and your AI rebuilds its graphics in your brand with the free motion-graphics tools.
 - **Face-aware:** the speaker stays in frame when a wide video becomes vertical, and captions and titles move off their face.
 
 ### Your look
@@ -80,7 +83,7 @@ Your AI sets this up for you: it runs `python davnai.py check`, asks you, then `
 - **Python 3.9 or newer.** Windows: `winget install -e --id Python.Python.3.12`. Mac: `brew install python`.
 - **[ffmpeg](https://ffmpeg.org/download.html), a speech-to-text model, the effect parts, and Node.js 22+ with HyperFrames for motion graphics and voice-overs** (all installed by `setup`, a few hundred MB). Everything runs on your computer.
 - **An AI app that can run commands on your computer:** Claude Code, Claude desktop with a folder, Codex, Gemini CLI or Cursor. In ChatGPT or Claude in the browser, upload your video with Davnai's upload card and Davnai edits it instead.
-- **A [Davnai](https://davnai.com) account** (free to start) to post, schedule and automate.
+- **A [Davnai](https://davnai.com) account** (free to start) to post, schedule and automate, and to use your Brand Kit and Davnai's music. **Not needed to edit:** without one, everything on your computer still works and the final stays in your Finished folder.
 
 ## Browse what it can do
 
